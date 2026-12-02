@@ -1,3 +1,5 @@
+import { LanguageSelect, useWidgetLanguage, translateNode, currentWidgetLanguage } from './services/i18n'
+import { languageLocale } from './services/translations'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ArrowLeft, ArrowRight, Check, HeartPulse, LockKeyhole, X } from 'lucide-react'
 import { ApiError, clinicApi, hasLiveApi, type ApiSlot, type AppointmentBooking, type Doctor, type PatientSession, type Service, type SlotHold } from './services/api'
@@ -22,19 +24,19 @@ function localDate(daysAhead: number) {
 }
 
 function formatTime(iso: string, timezone: string) {
-  return new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: timezone }).format(new Date(iso))
+  return new Intl.DateTimeFormat(languageLocale[currentWidgetLanguage()], { hour: 'numeric', minute: '2-digit', timeZone: timezone }).format(new Date(iso))
 }
 
 function formatDate(iso: string, timezone: string) {
-  return new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: timezone }).format(new Date(iso))
+  return new Intl.DateTimeFormat(languageLocale[currentWidgetLanguage()], { weekday: 'long', day: 'numeric', month: 'long', timeZone: timezone }).format(new Date(iso))
 }
 
 function formatChosenDate(date: string, timezone: string) {
-  return new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: timezone }).format(new Date(`${date}T12:00:00`))
+  return new Intl.DateTimeFormat(languageLocale[currentWidgetLanguage()], { weekday: 'long', day: 'numeric', month: 'long', timeZone: timezone }).format(new Date(`${date}T12:00:00`))
 }
 
 function formatFee(paise: number) {
-  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(paise / 100)
+  return new Intl.NumberFormat(languageLocale[currentWidgetLanguage()], { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(paise / 100)
 }
 
 function toDemoSlots(date: string, times: string[]): ApiSlot[] {
@@ -85,7 +87,10 @@ function apiMessage(error: unknown) {
 }
 
 export default function Embed({ standalone = false }: { standalone?: boolean }) {
+  const { language, t } = useWidgetLanguage()
   const clinicId = new URLSearchParams(window.location.search).get('clinicId') || 'harbor'
+  const cartId = new URLSearchParams(window.location.search).get('cartId')
+  const diagnosticId = cartId ?? new URLSearchParams(window.location.search).get('testId')
   const demoClinic = demoClinics[clinicId] || demoClinics.harbor
   const [clinic, setClinic] = useState<DemoClinic>(demoClinic)
   const [connection, setConnection] = useState<Connection>(hasLiveApi ? 'loading' : 'demo')
@@ -94,6 +99,7 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
   const [open, setOpen] = useState(standalone)
   const [step, setStep] = useState(0)
   const [serviceId, setServiceId] = useState('')
+  const [hasDiagnostics, setHasDiagnostics] = useState(false)
   const [doctorId, setDoctorId] = useState('')
   const [date, setDate] = useState(localDate(1))
   const [slots, setSlots] = useState<ApiSlot[]>([])
@@ -103,8 +109,26 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
   const [availabilityLoading, setAvailabilityLoading] = useState(false)
   const [actionLoading, setActionLoading] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [notificationEmail, setNotificationEmail] = useState('')
   const [bookingConsent, setBookingConsent] = useState(false)
+  const intakeQuestions = ['What problem would you like to tell your doctor about?', 'When did it start?', 'Has it changed, or is it affecting your daily activities?']
+  const intakeKey = `clinicflow:visit-intake:${clinicId}`
+  const [intakeAnswers, setIntakeAnswers] = useState<string[]>(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get('visitIntake') !== '1') return []
+      const saved = JSON.parse(sessionStorage.getItem(intakeKey) ?? 'null')
+      return saved?.expiresAt > Date.now() && Array.isArray(saved.answers) && saved.answers.length === 3 &&
+        saved.answers.every((answer: unknown) => typeof answer === 'string' && answer.trim() && answer.length <= 450) ? saved.answers : []
+    } catch {
+      return []
+    }
+  })
+  const [intakeDraft, setIntakeDraft] = useState('')
+  const [intakeSaving, setIntakeSaving] = useState(false)
+  const [intakeSaved, setIntakeSaved] = useState(false)
+  const [intakeDismissed,setIntakeDismissed]=useState(false)
   const [briefingConsent, setBriefingConsent] = useState(false)
+  const [patientName, setPatientName] = useState('')
   const [phone, setPhone] = useState('')
   const [otp, setOtp] = useState('')
   const [otpSent, setOtpSent] = useState(false)
@@ -128,11 +152,14 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
     clinicApi.createSession(clinicId, controller.signal).then(async (createdSession) => {
       setSession(createdSession)
       const context = { clinicId: createdSession.clinicId, sessionId: createdSession.sessionId }
-      const [clinicConfig, doctors, services] = await Promise.all([
+      const [clinicConfig, doctors, services, diagnostics] = await Promise.all([
         clinicApi.getClinic(clinicId, context, controller.signal),
-        clinicApi.getDoctors(clinicId, context, controller.signal),
-        clinicApi.getServices(clinicId, context, controller.signal),
+        diagnosticId ? clinicApi.getDiagnosticResources(context,controller.signal).then(rows=>rows.map(row=>({...row,active:1,specialization:"Diagnostic resource"}))) : clinicApi.getDoctors(clinicId, context, controller.signal),
+        diagnosticId ? (cartId ? clinicApi.getDiagnosticCart(context,cartId,controller.signal).then(row=>[row]) : clinicApi.getDiagnostics(context,controller.signal)).then(rows=>rows.filter(row=>row.id===diagnosticId&&row.bookable&&!row.referralRequired).map(row=>({...row,clinic_id:clinicId,active:1}))) : clinicApi.getServices(clinicId, context, controller.signal),
+        diagnosticId ? Promise.resolve([]) : clinicApi.getDiagnostics(context, controller.signal).catch(() => []),
       ])
+      if (controller.signal.aborted) return
+      setHasDiagnostics(diagnostics.length > 0)
       const activeServices = services.filter((service) => service.active === 1)
       setClinic({
         id: clinicConfig.id,
@@ -145,6 +172,35 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
         services: activeServices,
         times: [],
       })
+      const query = new URLSearchParams(window.location.search)
+      const diagnosticService=activeServices.find(item=>item.id===diagnosticId)
+      if(diagnosticId){
+        if(!diagnosticService)throw new Error('This test requires clinic approval before booking.')
+        setServiceId(diagnosticService.id);setDoctorId(query.get('resourceId')??'');setStep(1)
+      }
+      const requestedDoctor = query.get('doctorId')
+      const requestedService = query.get('serviceId')
+      const requestedDate = query.get('date')
+      const requestedStart = query.get('start')
+      if (standalone && requestedDoctor && requestedService && requestedDate && requestedStart &&
+          doctors.some(({ id }) => id === requestedDoctor) && activeServices.some(({ id }) => id === requestedService)) {
+        setDoctorId(requestedDoctor)
+        setServiceId(requestedService)
+        setDate(requestedDate)
+        setStep(1)
+        try {
+          const available = await clinicApi.getSlots(context, requestedDoctor, requestedService, requestedDate, controller.signal)
+          if (controller.signal.aborted) return
+          const match = available.find(({ start }) => start === requestedStart)
+          setSlots(available)
+          setSelectedSlot(match ?? null)
+          if (!match) setActionError('That time is no longer available. Choose another time.')
+          setStep(2)
+        } catch {
+          if (controller.signal.aborted) return
+          setActionError('Could not check that time. Choose a date and try again.')
+        }
+      }
       setConnection('ready')
       setConnectionMessage('Connected to the clinic service.')
     }).catch((error: unknown) => {
@@ -153,7 +209,7 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
       setConnectionMessage(apiMessage(error))
     })
     return () => controller.abort()
-  }, [clinicId])
+  }, [clinicId, standalone, diagnosticId])
 
   useEffect(() => {
     if (!hold) return
@@ -165,7 +221,7 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
   const doctor = clinic.doctors.find((item) => item.id === doctorId)
   const holdSecondsLeft = hold ? Math.max(0, Math.ceil((hold.expires_at - now) / 1000)) : 0
   const accentStyle = useMemo(() => ({ '--brand': '#171614' } as CSSProperties), [])
-  const steps = ['Service', 'Doctor', 'Time', 'Verify', 'Payment', 'Confirmed']
+  const steps = ['Service', diagnosticId ? 'Resource' : 'Doctor', 'Time', 'Verify', 'Payment', 'Confirmed']
 
   const openWidget = () => {
     setOpen(true)
@@ -199,7 +255,7 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
       setStep(2)
     }
     else if (step === 2) { setStep(1); setSelectedSlot(null); setSlots([]) }
-    else if (step === 1) setStep(0)
+    else if (step === 1) { if(cartId)window.location.assign('/embed.html?'+new URLSearchParams({clinicId,mode:'diagnostics',cart:'open'}));else setStep(0) }
   }
 
   const loadSlots = async () => {
@@ -223,6 +279,30 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
     }
   }
 
+  const submitIntakeAnswer = async () => {
+    const answer = intakeAnswers[2] ?? intakeDraft.trim()
+    if (!answer || !appointment || !session || intakeSaving || intakeSaved) return
+    if (intakeAnswers.length < 2) {
+      setIntakeAnswers([...intakeAnswers, answer])
+      setIntakeDraft('')
+      return
+    }
+    setIntakeSaving(true)
+    setActionError('')
+    try {
+      await clinicApi.recordConsent(session, true)
+      await clinicApi.saveVisitIntake(session, appointment.id, { concern: intakeAnswers[0], onset: intakeAnswers[1], impact: answer })
+      setIntakeSaved(true)
+      sessionStorage.removeItem(intakeKey)
+      setIntakeAnswers([])
+      setIntakeDraft('')
+    } catch (error) {
+      setActionError(apiMessage(error))
+    } finally {
+      setIntakeSaving(false)
+    }
+  }
+
   const reserveSlot = async () => {
     if (!selectedSlot || !bookingConsent) return
     if (!hasLiveApi || !session) {
@@ -233,6 +313,7 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
     setActionError('')
     try {
       await clinicApi.recordConsent(session, briefingConsent)
+      await clinicApi.setEmailPreference(session, notificationEmail.trim(), language)
       const createdHold = await clinicApi.createHold(session, doctorId, serviceId, selectedSlot.start)
       setHold(createdHold)
       setNow(Date.now())
@@ -266,7 +347,7 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
     setActionLoading(true)
     setActionError('')
     try {
-      await clinicApi.verifyOtp(session, hold.id, `+91${phone}`, otp)
+      await clinicApi.verifyOtp(session, hold.id, `+91${phone}`, otp, patientName.trim())
       setStep(4)
     } catch (error) {
       setActionError(apiMessage(error))
@@ -428,17 +509,17 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
     }
   }
 
-  return <main className={standalone ? 'embed-shell embed-shell-standalone' : 'embed-shell'} style={accentStyle}>
+  return translateNode(<main lang={language} className={standalone ? 'embed-shell embed-shell-standalone' : 'embed-shell'} style={accentStyle}>
     {!open ? <button ref={launcherRef} className="embed-launcher" type="button" aria-label={`Book an appointment at ${clinic.name}`} onClick={openWidget}><img src="/clinicflow-logo.png" alt=""/></button> : <section className={standalone ? 'embed-panel embed-panel-standalone' : 'embed-panel'} role={standalone ? undefined : 'dialog'} aria-modal={standalone ? undefined : true} aria-label={`${clinic.name} appointment booking`}>
-      <header className="embed-header"><img className="embed-brand-icon" src="/clinicflow-logo.png" alt=""/><span className="embed-brand-copy"><strong>{clinic.name}</strong><span><i/> {connection === 'ready' ? 'Connected to clinic' : connection === 'loading' ? 'Connecting…' : connection === 'error' ? 'Connection issue' : 'Demo booking assistant'}</span></span>{!standalone && <button className="embed-close" type="button" onClick={closeWidget} aria-label="Close appointment booking"><X size={19}/></button>}</header>
+      <header className="embed-header"><img className="embed-brand-icon" src="/clinicflow-logo.png" alt=""/><span className="embed-brand-copy"><strong>{clinic.name}</strong><span><i/> {connection === 'ready' ? 'Connected to clinic' : connection === 'loading' ? 'Connecting…' : connection === 'error' ? 'Connection issue' : 'Demo booking assistant'}</span></span><LanguageSelect disabled={actionLoading}/>{!standalone && <button className="embed-close" type="button" onClick={closeWidget} aria-label="Close appointment booking"><X size={19}/></button>}</header>
       {connection === 'loading' ? <div className="embed-state" role="status">{connectionMessage}</div> : connection === 'error' ? <div className="embed-state" role="alert"><strong>Couldn’t load this clinic</strong><p>{connectionMessage}</p><button className="embed-primary" type="button" onClick={() => window.location.reload()}>Try again</button></div> : <>
         <div className="embed-intro"><small>{connection === 'demo' ? 'DEMO PREVIEW' : 'WELCOME'}</small><h1>{step === 4 ? 'Review payment' : step === 5 ? paymentStatus === 'confirmed' ? 'Appointment confirmed' : paymentStatus === 'refund' ? 'Payment needs review' : paymentStatus === 'failed' ? 'Payment not completed' : 'Checking your booking' : 'Let’s find a time for you.'}</h1><p>{clinic.greeting}</p></div>
         <div className="embed-flow">
-          <div className="embed-step-indicator" aria-live="polite" aria-label={`Step ${step + 1} of ${steps.length}`}>{steps.map((label, index) => <span className={index <= step ? 'done' : ''} key={label}/>) }<b>Step {step + 1} of {steps.length} · {steps[step]}</b></div>
-          {step === 0 && <div className="embed-step"><p className="embed-step-title">What would you like help with?</p>{clinic.services.length ? clinic.services.map((item) => <button className="embed-service" type="button" key={item.id} onClick={() => { setServiceId(item.id); setStep(1); setActionError('') }}><span><strong>{item.name}</strong><small>{item.duration} minutes</small></span><b>{formatFee(item.fee)} <ArrowRight size={14}/></b></button>) : <div className="embed-notice">No active services are available right now.</div>}</div>}
-          {step === 1 && <div className="embed-step"><p className="embed-step-title">Choose a doctor and date</p><div className="embed-doctors">{clinic.doctors.map((item) => <button className={doctorId === item.id ? 'embed-doctor active' : 'embed-doctor'} aria-pressed={doctorId === item.id} type="button" key={item.id} onClick={() => setDoctorId(item.id)}><span className="embed-doctor-mark"><HeartPulse size={16}/></span><span><strong>{item.name}</strong><small>Available doctor</small></span><span className="embed-radio"/></button>)}</div><p className="embed-doctor-note">The clinic checks doctor and service availability when times are loaded.</p><label className="embed-field">Appointment date<input type="date" value={date} min={localDate(0)} onChange={(event) => setDate(event.target.value)}/></label><button className="embed-primary" type="button" disabled={!doctorId || !date || availabilityLoading} onClick={loadSlots}>{availabilityLoading ? 'Checking available times…' : 'Show available times'} <ArrowRight size={16}/></button><button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> Back to services</button></div>}
-          {step === 2 && <div className="embed-step"><p className="embed-step-title">Available times · {formatChosenDate(date, clinic.timezone)}</p>{slots.length ? <div className="embed-slots">{slots.map((item) => <button className={selectedSlot?.start === item.start ? 'embed-slot active' : 'embed-slot'} aria-pressed={selectedSlot?.start === item.start} type="button" key={item.start} onClick={() => { setSelectedSlot(item); setActionError('') }}>{formatTime(item.start, clinic.timezone)}</button>)}</div> : <div className="embed-empty">No times are available on this date. Go back and choose another date.</div>}<label className="embed-consent"><input type="checkbox" checked={bookingConsent} onChange={(event) => setBookingConsent(event.target.checked)}/><span>I agree to share my details with {clinic.name} to manage this appointment.</span></label><label className="embed-consent"><input type="checkbox" checked={briefingConsent} onChange={(event) => setBriefingConsent(event.target.checked)}/><span>Share a short visit briefing with the doctor <small>(optional)</small></span></label><button className="embed-primary" type="button" disabled={!selectedSlot || !bookingConsent || actionLoading || (hasLiveApi && !session)} onClick={reserveSlot}>{actionLoading ? 'Reserving this time…' : 'Agree and reserve time'} <ArrowRight size={16}/></button><button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> Change doctor or date</button></div>}
-          {step === 3 && <div className="embed-step"><p className="embed-step-title">Verify your phone number</p><div className="embed-hold-timer"><span>Time held by clinic</span><strong>{holdSecondsLeft > 0 ? `${Math.floor(holdSecondsLeft / 60)}:${String(holdSecondsLeft % 60).padStart(2, '0')}` : 'Expired'}</strong></div>{holdSecondsLeft > 0 ? <><label className="embed-field">Mobile number (+91)<input type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" value={phone} maxLength={10} onChange={(event) => setPhone(event.target.value.replace(/\D/g, ''))}/></label>{!otpSent ? <button className="embed-primary" type="button" disabled={phone.length !== 10 || actionLoading} onClick={sendOtp}>{actionLoading ? 'Sending code…' : 'Send verification code'} <ArrowRight size={16}/></button> : <><p className="embed-delivery" role="status">{otpMessage}</p><p className="embed-expiry">{otpExpiresAt > now ? `Code expires in ${Math.ceil((otpExpiresAt - now) / 1000)} seconds.` : 'Code expired; request another.'}</p><label className="embed-field">Six-digit code<input type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="000000" value={otp} maxLength={6} onChange={(event) => setOtp(event.target.value.replace(/\D/g, ''))}/></label><button className="embed-primary" type="button" disabled={otp.length !== 6 || otpExpiresAt <= now || actionLoading} onClick={verifyOtp}>{actionLoading ? 'Verifying code…' : 'Verify code'} <Check size={16}/></button><button className="embed-resend" type="button" disabled={actionLoading || resendAt > now} onClick={sendOtp}>{resendAt > now ? `Resend code in ${Math.ceil((resendAt - now) / 1000)}s` : 'Resend code'}</button></>}</> : <div className="embed-notice" role="alert">This time hold expired. Go back and check availability again.</div>}<button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> {holdSecondsLeft === 0 ? 'Choose another time' : 'Back to times'}</button></div>}
+          <div className="embed-step-indicator" aria-live="polite" aria-label={`Step ${step + 1} of ${steps.length}`}>{steps.map((label, index) => <span className={index <= step ? 'done' : ''} key={label}/>) }<b>{t('Step {current} of {total} · {label}',{current:step+1,total:steps.length,label:t(steps[step])})}</b></div>
+          {step === 0 && <div className="embed-step"><p className="embed-step-title">What would you like help with?</p>{clinic.services.length ? clinic.services.map((item) => <button className="embed-service" type="button" key={item.id} onClick={() => { setServiceId(item.id); setStep(1); setActionError('') }}><span><strong>{item.name}</strong><small>{item.duration} minutes</small></span><b>{formatFee(item.fee)} <ArrowRight size={14}/></b></button>) : <div className="embed-notice">No active consultation services are available right now.</div>}{hasDiagnostics && <button className="embed-service" type="button" onClick={() => window.location.assign('/embed.html?'+new URLSearchParams({clinicId,mode:'diagnostics'}))}><span><strong>Diagnostic Services</strong><small>Browse tests, add to cart and book sample collection</small></span><ArrowRight size={16} aria-hidden="true"/></button>}</div>}
+          {step === 1 && <div className="embed-step"><p className="embed-step-title">{diagnosticId ? 'Choose a sample collection date' : 'Choose a doctor and date'}</p><div className="embed-doctors">{clinic.doctors.map((item) => <button className={doctorId === item.id ? 'embed-doctor active' : 'embed-doctor'} aria-pressed={doctorId === item.id} type="button" key={item.id} onClick={() => setDoctorId(item.id)}><span className="embed-doctor-mark"><HeartPulse size={16}/></span><span><strong>{item.name}</strong><small>{item.specialization?.trim() || "Available doctor"}</small></span><span className="embed-radio"/></button>)}</div>{diagnosticId && <p className="embed-notice">{service?.name} · {formatFee(service?.fee ?? 0)}</p>}<p className="embed-doctor-note">{diagnosticId ? 'The clinic checks test resource availability when times are loaded.' : 'The clinic checks doctor and service availability when times are loaded.'}</p><label className="embed-field">Appointment date<input type="date" value={date} min={localDate(0)} onChange={(event) => setDate(event.target.value)}/></label><button className="embed-primary" type="button" disabled={!doctorId || !date || availabilityLoading} onClick={loadSlots}>{availabilityLoading ? 'Checking available times…' : 'Show available times'} <ArrowRight size={16}/></button><button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> {cartId ? 'Back to cart' : 'Back to services'}</button></div>}
+          {step === 2 && <div className="embed-step"><p className="embed-step-title">Available times · {formatChosenDate(date, clinic.timezone)}</p>{slots.length ? <div className="embed-slots">{slots.map((item) => <button className={selectedSlot?.start === item.start ? 'embed-slot active' : 'embed-slot'} aria-pressed={selectedSlot?.start === item.start} type="button" key={item.start} onClick={() => { setSelectedSlot(item); setActionError('') }}>{selectedSlot?.start===item.start && <Check size={18} aria-hidden="true"/>}{formatTime(item.start, clinic.timezone)}</button>)}</div> : <div className="embed-empty">No times are available on this date. Go back and choose another date.</div>}<label className="embed-consent"><input type="checkbox" checked={bookingConsent} onChange={(event) => setBookingConsent(event.target.checked)}/><span>{t('I agree to share my details with {clinic} to manage this appointment.',{clinic:clinic.name})}</span></label><label className="embed-consent"><input type="checkbox" checked={briefingConsent} onChange={(event) => setBriefingConsent(event.target.checked)}/><span>Share a short visit briefing with the doctor <small>(optional)</small></span></label><label className="embed-field"><span>Appointment email (optional). Enter your approved demo email address to receive notifications.</span><input type="email" autoComplete="email" value={notificationEmail} onChange={(event) => setNotificationEmail(event.target.value)} /></label><button className="embed-primary" type="button" disabled={!selectedSlot || !bookingConsent || actionLoading || (hasLiveApi && !session)} onClick={reserveSlot}>{actionLoading ? 'Reserving this time…' : 'Agree and reserve time'} <ArrowRight size={16}/></button><button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> {diagnosticId ? 'Change resource or date' : 'Change doctor or date'}</button></div>}
+          {step === 3 && <div className="embed-step"><p className="embed-step-title">Verify your phone number</p><div className="embed-hold-timer"><span>Time held by clinic</span><strong>{holdSecondsLeft > 0 ? `${Math.floor(holdSecondsLeft / 60)}:${String(holdSecondsLeft % 60).padStart(2, '0')}` : 'Expired'}</strong></div>{holdSecondsLeft > 0 ? <><label className="embed-field">Patient name<input type="text" autoComplete="name" maxLength={100} required value={patientName} onChange={(event) => setPatientName(event.target.value)}/></label><label className="embed-field">Mobile number (+91)<input type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" value={phone} maxLength={10} onChange={(event) => setPhone(event.target.value.replace(/\D/g, ''))}/></label>{!otpSent ? <>{resendAt > now && <p className="embed-expiry" role="status">{t('Resend code in {seconds}s',{seconds:Math.ceil((resendAt-now)/1000)})}</p>}<button className="embed-primary" type="button" disabled={phone.length !== 10 || actionLoading || resendAt > now} onClick={sendOtp}>{actionLoading ? 'Sending code…' : 'Send verification code'} <ArrowRight size={16}/></button></> : <><p className="embed-delivery" role="status">{otpMessage}</p><p className="embed-expiry">{otpExpiresAt > now ? `Code expires in ${Math.ceil((otpExpiresAt - now) / 1000)} seconds.` : 'Code expired; request another.'}</p><button className="embed-back" type="button" onClick={()=>{setOtpSent(false);setOtp('');setOtpMessage('')}}>Change mobile number</button><label className="embed-field">Six-digit code<input type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="000000" value={otp} maxLength={6} onChange={(event) => setOtp(event.target.value.replace(/\D/g, ''))}/></label><button className="embed-primary" type="button" disabled={!patientName.trim() || otp.length !== 6 || otpExpiresAt <= now || actionLoading} onClick={verifyOtp}>{actionLoading ? 'Verifying code…' : 'Verify code'} <Check size={16}/></button><button className="embed-resend" type="button" disabled={actionLoading || resendAt > now} onClick={sendOtp}>{resendAt > now ? `Resend code in ${Math.ceil((resendAt - now) / 1000)}s` : 'Resend code'}</button></>}</> : <div className="embed-notice" role="alert">This time hold expired. Go back and check availability again.</div>}<button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> {holdSecondsLeft === 0 ? 'Choose another time' : 'Back to times'}</button></div>}
           {step === 4 && <div className="embed-step"><p className="embed-step-title">Check your appointment before paying</p><div className="embed-service"><span><strong>{service?.name}</strong><small>{doctor?.name}</small></span><b>{hold ? formatFee(hold.fee) : ''}</b></div><div className="embed-service"><span><strong>{selectedSlot ? formatDate(selectedSlot.start, clinic.timezone) : ''}</strong><small>{selectedSlot ? formatTime(selectedSlot.start, clinic.timezone) : ''}</small></span><Check size={17}/></div><div className="embed-notice"><strong>Razorpay Test Mode</strong><br/>The clinic sets the final amount. Test payments do not charge real money.</div>{paymentMessage && <p className="embed-delivery" role="status">{paymentMessage}</p>}<button className="embed-primary" type="button" disabled={!hold || holdSecondsLeft <= 0 || actionLoading || paymentStatus === 'checkout'} onClick={startPayment}>{paymentStatus === 'loading' ? 'Preparing secure checkout…' : paymentStatus === 'checkout' ? 'Checkout is open' : paymentStatus === 'verifying' ? 'Verifying payment…' : paymentStatus === 'confirming' ? 'Confirming appointment…' : `Pay ${hold ? formatFee(hold.fee) : ''} with Razorpay`} <LockKeyhole size={16}/></button>{holdSecondsLeft <= 0 && <div className="embed-notice" role="alert">This time hold expired. Go back and choose another available time.</div>}<button className="embed-back" type="button" onClick={back}><ArrowLeft size={14}/> Back to phone verification</button></div>}
           {step === 5 && <div className="embed-step">
             {paymentStatus === 'confirmed' && appointment ? <>
@@ -448,6 +529,13 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
               <div className="embed-service"><span><strong>{clinic.name}</strong><small>{clinic.doctors.find((item) => item.id === appointment.doctor_id)?.name || doctor?.name}</small></span></div>
               <div className="embed-service"><span><strong>{clinic.services.find((item) => item.id === appointment.service_id)?.name || service?.name}</strong><small>{formatDate(appointment.start, clinic.timezone)} · {formatTime(appointment.start, clinic.timezone)}</small></span><b>{formatFee(appointment.fee ?? hold?.fee ?? 0)}</b></div>
               <div className="embed-notice" role="status">Payment verified by the clinic. Your appointment is confirmed.</div>
+              {!diagnosticId && !intakeDismissed && (intakeSaved ? <p className="embed-notice" role="status">Your answers were saved for your clinic to review.</p> : <section aria-label="Questions for your doctor">
+                <p className="embed-footnote">{intakeAnswers.length === 3 ? "Your three answers are ready to share." : `Question ${intakeAnswers.length + 1} of 3.`} Your answers go to your clinic for review. This assistant does not diagnose.</p>
+                <form onSubmit={(event) => { event.preventDefault(); void submitIntakeAnswer() }}>
+                  {intakeAnswers.length < 3 && <label className="embed-field">{intakeQuestions[intakeAnswers.length]}<input value={intakeDraft} onChange={(event) => setIntakeDraft(event.target.value)} maxLength={450} disabled={intakeSaving} /></label>}
+                  <button className="embed-primary" type="submit" disabled={(!intakeDraft.trim() && intakeAnswers.length < 3) || intakeSaving}>{intakeAnswers.length < 2 ? 'Next question' : 'Share answers with clinic'}</button><button type="button" className="embed-back" onClick={()=>setIntakeDismissed(true)}>Skip questions</button>
+                </form>
+              </section>)}
               <button className="embed-primary" type="button" disabled={calendarLoading} onClick={downloadCalendar}>{calendarLoading ? 'Preparing calendar invite…' : 'Download calendar invite'} <ArrowRight size={16}/></button>
             </> : <>
               <p className="embed-step-title">{paymentStatus === 'refund' ? 'Payment needs clinic review' : paymentStatus === 'failed' ? 'Payment not completed' : 'Checking your booking'}</p>
@@ -462,5 +550,5 @@ export default function Embed({ standalone = false }: { standalone?: boolean }) 
       </>}
       <footer className="embed-footer"><LockKeyhole size={13}/> Your details stay private · {connection === 'demo' ? 'Sample data, no live booking' : 'Secure clinic connection'}</footer>
     </section>}
-  </main>
+  </main>, language)
 }

@@ -72,7 +72,7 @@ test("keeps booking progress when the patient supplies a missing preference in K
     if (index === 1) secondContext = contextArg;
     return extractions[index++];
   } };
-  const agent = createAgent(tools, extractor);
+  const agent = createAgent(tools, extractor, { now: () => new Date("2026-11-27T00:00:00Z") });
   const first = await agent.handle({ message: "Dental cleaning tomorrow morning", language: "en" }, context);
   assert.match(first.message, /Which doctor/);
   const second = await agent.handle({ message: "Dr. Rao", language: "kn" }, context, first.state);
@@ -190,7 +190,7 @@ test("Gemini structured extraction handles mixed-language details and treats pro
   assert.match(captured.systemInstruction, /Never confirm.*payment/i);
   assert.match(captured.systemInstruction, /exact official catalog spelling/i);
   assert.deepEqual(JSON.parse(captured.input).context.doctorOptions, ["Dr. Meera"]);
-  assert.deepEqual(captured.schema.required, ["intent", "service", "doctor", "specialization", "preferredDate", "timePreference", "bookingId", "faqTopic", "patientReportedConcern"]);
+  assert.deepEqual(captured.schema.required, ["intent", "service", "doctor", "specialization", "preferredDate", "timePreference", "bookingId", "faqTopic", "patientReportedConcern", "followUpQuestion", "conversationalAnswer"]);
 });
 
 test("Gemini generated object is rejected when it contains untrusted extra fields", async () => {
@@ -268,4 +268,156 @@ test("cancellation and rescheduling requests preserve the staff handoff boundary
     assert.deepEqual(calls, [["handoff", {}]]);
     assert.equal(reply.actions[0].type, "HANDOFF");
   }
+});
+
+test("keeps an exact clinic service choice when Gemini returns 503", async () => {
+  let calls = 0;
+  const tools = { async executeTool(name) {
+    if (name === "getServices") return [{ id: "svc-1", name: "Consultation" }];
+    if (name === "getDoctors") return [{ id: "doc-1", name: "Dr. Rao" }];
+    throw new Error(`unexpected tool: ${name}`);
+  } };
+  const agent = createAgent(tools, { async extract() {
+    calls++;
+    throw Object.assign(new Error("Unavailable"), { status: 503 });
+  } });
+  const first = await agent.handle({ message: "appointments", language: "en" }, context);
+  const second = await agent.handle({ message: "Consultation", language: "en" }, context, first.state);
+  assert.equal(calls, 1);
+  assert.equal(second.state.serviceId, "svc-1");
+  assert.match(second.message, /Which doctor/);
+  assert.equal(second.actions[0].doctors[0].name, "Dr. Rao");
+  assert.equal(second.actions[0].type, "SHOW_DOCTORS");
+});
+
+test("diagnosis requests keep the medical boundary and execute no booking tools", async () => {
+  const agent = createAgent({ async executeTool() { throw new Error("No clinic action expected"); } }, {
+    async extract() { return result("medical_advice"); }
+  });
+  for (const language of ["en", "kn", "hi"]) {
+    const reply = await agent.handle({ message: "Diagnose my symptoms and prescribe medicine", language }, context);
+    assert.equal(reply.language, language);
+    assert.deepEqual(reply.actions, []);
+    assert.equal(reply.briefingCandidate, undefined);
+    assert.ok(reply.message.length > 0);
+  }
+});
+
+test("receptionist follow-up count is capped across language changes", async () => {
+ const tools={async executeTool(name){
+  if(name==="getServices")return [{id:"svc",name:"Consultation"}];
+  if(name==="getDoctors")return [{id:"doc",name:"Dr Meera"}];
+  throw new Error("Unexpected tool");
+ }};
+ let question=0; const agent=createAgent(tools,{async extract(message){return result("book_appointment",{patientReportedConcern:message,followUpQuestion:`Fictional question ${++question}`});}});
+ let state;
+ for(let turn=0;turn<6;turn++){
+  const reply=await agent.handle({message:"Fictional tooth discomfort",intakeConsented:true,language:turn%2?"kn":"en"},context,state);
+  state=reply.state;
+  assert.ok((state.symptomQuestionCount??0)<=3);
+ }
+ assert.equal(state.symptomQuestionCount,3);
+});
+
+test("doctor cards use clinic records and selecting an ID bypasses model guesses", async()=>{
+ const tools={async executeTool(name){
+  if(name==="getDoctors")return [{id:"doc",name:"Dr Meera",specialization:"Dentistry",serviceIds:["svc"]}];
+  if(name==="getServices")return [{id:"svc",name:"Consultation"}];
+  throw new Error("Unexpected tool");
+ }};
+ const agent=createAgent(tools,{async extract(){throw new Error("Selection must use backend records");}});
+ const reply=await agent.handle({message:"Dr Meera",language:"en",selectedDoctorId:"doc"},context);
+ assert.equal(reply.state.doctorId,"doc");
+ assert.equal(reply.state.doctorName,"Dr Meera");
+ const invalid=await agent.handle({message:"Dr Other",language:"en",selectedDoctorId:"other-clinic"},context);
+ assert.equal(invalid.state.doctorId,null);
+ assert.equal(invalid.actions[0].type,"SHOW_DOCTORS");
+});
+
+const knowledgeTools = { async executeTool(name) {
+ if(name==='getDoctors')return [{id:'doc',name:'Dr Rao',specialization:'Dentistry',serviceIds:['svc']}];
+ if(name==='getServices')return [{id:'svc',name:'Consultation',fee:50000,duration:30}];
+ if(name==='getFAQs')return [{question:'Clinic hours',answer:'09:00–17:00 Asia/Kolkata'}];
+ throw new Error('Unexpected tool');
+}};
+test('grounded answers use fresh clinic data, retain bounded history and preserve interrupted booking',async()=>{
+ let captured; let fee=50000;
+ const tools={async executeTool(name,input,ctx){assert.equal(ctx.clinicId,'lotus');if(name==='getServices')return [{id:'svc',name:'Consultation',fee}];return knowledgeTools.executeTool(name);}};
+ const extractor={groundedConversation:true,async extract(message,language,date,ctx){captured=ctx;return result('faq',{conversationalAnswer:'Verified clinic answer.'});}};
+ const state={intent:'book_appointment',serviceId:'svc',serviceName:'Consultation',doctorId:'doc',doctorName:'Dr Rao',preferredDate:'2026-12-04',timePreference:'morning',bookingId:null,availableSlots:[],userMessageCount:2};
+ const agent=createAgent(tools,extractor);
+ let reply=await agent.handle({message:'What are her qualifications?',language:'en'},context,state);
+ assert.equal(reply.message,'Verified clinic answer.'); assert.equal(reply.actions.length,0);
+ assert.equal(reply.state.intent,'book_appointment'); assert.equal(reply.state.doctorId,'doc'); assert.equal(reply.state.preferredDate,'2026-12-04');
+ fee=60000;
+ for(let i=0;i<8;i++)reply=await agent.handle({message:'What about her fee?',language:i%2?'hi':'kn'},context,reply.state);
+ assert.equal(captured.verifiedKnowledge.services[0].fee,60000);
+ assert.ok(captured.recentTurns.some(turn=>turn.role==='assistant'));
+ assert.equal(reply.state.recentTurns.length,12);
+});
+test('duplicate intake questions are suppressed without resetting across languages',async()=>{
+ const agent=createAgent(knowledgeTools,{async extract(message){return result('book_appointment',{patientReportedConcern:message,followUpQuestion:'When did it start?'});}});
+ const first=await agent.handle({message:'Fictional tooth discomfort',intakeConsented:true,language:'en'},context);
+ const second=await agent.handle({message:'Three days',intakeConsented:true,language:'hi'},context,first.state);
+ assert.equal(second.state.symptomQuestionCount,1);assert.notEqual(second.message,'When did it start?');
+});
+test('model language generation cannot change backend actions and failure keeps usable guidance',async()=>{
+ const extractor={async extract(){return result('book_appointment');},async phraseBookingGuidance(){throw new Error('private-key');}};
+ const reply=await createAgent(knowledgeTools,extractor).handle({message:'Book a consultation',language:'en'},context);
+ assert.ok(reply.message.length);assert.doesNotMatch(reply.message,/private-key/);assert.equal(reply.state.intent,'book_appointment');
+});
+test('conversation history redacts numeric credentials and email addresses',async()=>{
+ const reply=await createAgent(knowledgeTools,{async extract(){return result('other');}}).handle({message:'OTP=123456 demo@example.invalid token=secret-value',language:'en'},context);
+ assert.doesNotMatch(JSON.stringify(reply.state.recentTurns),/123456|demo@example|secret-value/);
+});
+
+test('emergency safeguards distinguish negation and history without hiding a current warning',()=>{
+ assert.equal(isPossibleEmergency('I have no chest pain.'),false);
+ assert.equal(isPossibleEmergency('I had chest pain last year.'),false);
+ assert.equal(isPossibleEmergency('I had chest pain last year but I cannot breathe now.'),true);
+ assert.equal(isPossibleEmergency('No chest pain but heavy bleeding.'),true);
+ assert.equal(isPossibleEmergency('सीने में दर्द नहीं है'),false);
+ assert.equal(isPossibleEmergency('ಎದೆ ನೋವು ಇಲ್ಲ'),false);
+});
+test('health intake requires server-derived consent',async()=>{
+ const agent=createAgent(knowledgeTools,{async extract(message){return result('book_appointment',{patientReportedConcern:message,followUpQuestion:'When did it start?'});}});
+ const reply=await agent.handle({message:'Fictional concern',language:'en'},context);
+ assert.equal(reply.state.symptomQuestionCount,undefined);assert.equal(reply.briefingCandidate,undefined);assert.equal(reply.state.reportedFacts,undefined);
+});
+test('credentials are scrubbed before the Gemini request while ISO dates are preserved',async()=>{
+ let input;
+ const extractor=new GeminiIntentExtractor('fixture','fixture',8000,async request=>{input=JSON.parse(request.input);return JSON.stringify(result('other'));});
+ await extractor.extract('OTP=123456 token=secret-value demo@example.invalid on 2026-12-04','en','2026-12-02');
+ assert.doesNotMatch(input.message,/123456|secret-value|demo@example/);assert.match(input.message,/2026-12-04/);
+});
+
+test('withdrawing intake consent removes previously collected facts from model context',async()=>{
+ let captured;
+ const agent=createAgent(knowledgeTools,{async extract(message,language,date,ctx){captured=ctx;return result('other');}});
+ const prior={intent:'book_appointment',doctorId:'doc',doctorName:'Dr Rao',serviceId:'svc',serviceName:'Consultation',preferredDate:null,timePreference:null,bookingId:null,availableSlots:[],userMessageCount:2,reportedFacts:['Fictional health detail'],recentTurns:[{role:'user',text:'Fictional health detail'}]};
+ const reply=await agent.handle({message:'Continue booking',language:'en',intakeConsented:false},context,prior);
+ assert.deepEqual(captured.reportedFacts,[]);assert.deepEqual(captured.recentTurns,[]);assert.equal(reply.briefingCandidate,undefined);assert.equal(reply.state.doctorId,'doc');
+});
+
+test('Romanized Kannada instructions cover extraction and booking guidance without changing catalog names',async()=>{
+ const captured=[];
+ const ex=new GeminiIntentExtractor('fixture','fixture',8000,async request=>{captured.push(request);return captured.length===1?JSON.stringify(result('book_appointment',{doctor:'Dr Rao',patientReportedConcern:'Nange jora bartide',followUpQuestion:'Eshtu dina inda jora ide nimge?'})):JSON.stringify({translation:'Yava dina nimge anukoola?'});});
+ const ctx={intent:'book_appointment',serviceName:'Consultation',doctorName:'Dr Rao',preferredDate:null,timePreference:null,intakeConsented:true};
+ const r=await ex.extract('Nange jora bartide','en','2026-12-02',ctx);
+ assert.equal(r.followUpQuestion,'Eshtu dina inda jora ide nimge?');assert.equal(r.doctor,'Dr Rao');
+ await ex.phraseBookingGuidance('Which date would be convenient?','en',ctx);
+ for(const request of captured){assert.match(request.systemInstruction,/Romanized Kannada/);assert.match(request.systemInstruction,/Ordinary English/);assert.match(request.systemInstruction,/bypass consent/);}
+});
+test('booking wording receives the latest Romanized Kannada message without resetting booking choices',async()=>{
+ let seen;
+ const ex={async extract(){return result('book_appointment',{service:'Consultation',doctor:'Dr Rao'});},async phraseBookingGuidance(guidance,language,ctx){seen=ctx;return 'Yava dina nimge anukoola?';}};
+ const r=await createAgent(knowledgeTools,ex).handle({message:'Nanage Dr Rao avara appointment beku',language:'en'},context);
+ assert.equal(seen.recentTurns.at(-1).text,'Nanage Dr Rao avara appointment beku');assert.equal(r.state.doctorId,'doc');assert.equal(r.message,'Yava dina nimge anukoola?');
+});
+
+test('Romanized Kannada warning signs retain emergency safeguards without treating fever as an emergency',()=>{
+ assert.equal(isPossibleEmergency('Nange jora bartide'),false);
+ assert.equal(isPossibleEmergency('Nange usiradalu aguttilla'),true);
+ assert.equal(isPossibleEmergency('Usiradoke agtilla'),true);
+ assert.equal(isPossibleEmergency('Nange usiru barthilla'),true);
 });

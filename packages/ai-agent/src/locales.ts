@@ -5,18 +5,19 @@ type CopyKey =
   | "noSlots" | "clinicInfoMissing" | "handoff" | "medicalBoundary"
   | "emergency" | "bookingStatusNeedId" | "bookingStatus" | "faqNotFound"
   | "cancelHandoff" | "rescheduleHandoff" | "serviceList" | "doctorList"
-  | "generic" | "needMore" | "slotAndConsent" | "toolFailure" | "faqTranslationUnavailable";
+  | "generic" | "needMore" | "slotAndConsent" | "toolFailure" | "faqTranslationUnavailable" | "aiUnavailable";
 
 export const copy: Record<Language, Record<CopyKey, string>> = {
   en: {
+    aiUnavailable: "The assistant is temporarily unavailable. Your booking choices are saved for this session. Please try your message again shortly.",
     chooseService: "Which service would you like to book?",
-    chooseDoctor: "Which doctor would you prefer?",
-    askDate: "What date would you prefer? You can say a day such as tomorrow or Friday.",
-    askTime: "What time of day works for you: morning, afternoon, or evening?",
-    chooseSlot: "These are the available times. Please choose one.",
+    chooseDoctor: "Which doctor would you prefer for your appointment?",
+    askDate: "Which date would be convenient for your visit? You may enter a date or a day such as tomorrow.",
+    askTime: "Would you prefer a morning, afternoon or evening appointment?",
+    chooseSlot: "Please select one of the available appointment times below.",
     noSlots: "I couldn’t find an available time for those preferences. Would you like to try another date or doctor?",
     clinicInfoMissing: "I don’t have that clinic information. I can connect you with the clinic team.",
-    handoff: "I’ll connect you with the clinic team for help.",
+    handoff: "Please contact the clinic team using the details below.",
     medicalBoundary: "I can’t diagnose or recommend treatment. I can help book an appointment or connect you with qualified clinic staff.",
     emergency: "This may need urgent medical attention. Please contact local emergency services or go to the nearest emergency department now. Do not wait for a routine appointment.",
     bookingStatusNeedId: "Please provide your booking reference so I can check its status.",
@@ -26,13 +27,14 @@ export const copy: Record<Language, Record<CopyKey, string>> = {
     rescheduleHandoff: "I can’t safely complete rescheduling in this system yet. I’ll connect you with the clinic team.",
     serviceList: "Here are the clinic’s services:",
     doctorList: "Here are the clinic’s doctors:",
-    generic: "I can help with appointments, clinic services, doctors, or clinic information. What would you like to do?",
+    generic: "I can assist with appointment bookings and information about the clinic’s services and doctors. How may I help you?",
     needMore: "Could you share a little more detail so I can help?",
-    slotAndConsent: "Choose a time below. The booking form will ask for your consent before reserving it.",
-    toolFailure: "I couldn’t reach the clinic system. I’ll connect you with the clinic team.",
+    slotAndConsent: "After selecting a time, please complete consent, identity verification and payment in secure booking. Your appointment is confirmed only after the clinic verifies it.",
+    toolFailure: "The clinic scheduling service is temporarily unavailable. Please contact the clinic team using the details below.",
     faqTranslationUnavailable: "I found the clinic’s information, but can’t translate it safely right now. I can connect you with the clinic team.",
   },
   kn: {
+    aiUnavailable: "ಸಹಾಯಕ ಈಗ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಈ ಸೆಷನ್‌ನಲ್ಲಿ ನಿಮ್ಮ ಬುಕಿಂಗ್ ಆಯ್ಕೆಗಳು ಉಳಿದಿವೆ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಸಂದೇಶವನ್ನು ಮತ್ತೆ ಕಳುಹಿಸಿ.",
     chooseService: "ಯಾವ ಸೇವೆಗೆ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬೇಕು?",
     chooseDoctor: "ನಿಮಗೆ ಯಾವ ವೈದ್ಯರು ಬೇಕು?",
     askDate: "ಯಾವ ದಿನಾಂಕ ನಿಮಗೆ ಅನುಕೂಲ? ನಾಳೆ ಅಥವಾ ಶುಕ್ರವಾರದಂತಹ ದಿನವನ್ನು ಹೇಳಬಹುದು.",
@@ -40,7 +42,7 @@ export const copy: Record<Language, Record<CopyKey, string>> = {
     chooseSlot: "ಇವು ಲಭ್ಯವಿರುವ ಸಮಯಗಳು. ಒಂದನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
     noSlots: "ನಿಮ್ಮ ಆಯ್ಕೆಗೆ ಸಮಯ ಲಭ್ಯವಿಲ್ಲ. ಬೇರೆ ದಿನ ಅಥವಾ ವೈದ್ಯರನ್ನು ಪ್ರಯತ್ನಿಸಬೇಕೇ?",
     clinicInfoMissing: "ಆ ಕ್ಲಿನಿಕ್ ಮಾಹಿತಿ ಲಭ್ಯವಿಲ್ಲ. ಕ್ಲಿನಿಕ್ ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ಸಂಪರ್ಕಿಸಬಹುದು.",
-    handoff: "ಸಹಾಯಕ್ಕಾಗಿ ಕ್ಲಿನಿಕ್ ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ನಿಮ್ಮನ್ನು ಸಂಪರ್ಕಿಸುತ್ತೇನೆ.",
+    handoff: "ಸಹಾಯಕ್ಕಾಗಿ ಕೆಳಗಿನ ವಿವರಗಳನ್ನು ಬಳಸಿ ಕ್ಲಿನಿಕ್ ಸಿಬ್ಬಂದಿಯನ್ನು ಸಂಪರ್ಕಿಸಿ.",
     medicalBoundary: "ನಾನು ರೋಗನಿರ್ಣಯ ಅಥವಾ ಚಿಕಿತ್ಸೆಯ ಸಲಹೆ ನೀಡಲು ಸಾಧ್ಯವಿಲ್ಲ. ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಲು ಅಥವಾ ಅರ್ಹ ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ಸಂಪರ್ಕಿಸಲು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ.",
     emergency: "ಇದಕ್ಕೆ ತುರ್ತು ವೈದ್ಯಕೀಯ ಸಹಾಯ ಬೇಕಾಗಿರಬಹುದು. ದಯವಿಟ್ಟು ಈಗಲೇ ಸ್ಥಳೀಯ ತುರ್ತು ಸೇವೆಗಳನ್ನು ಸಂಪರ್ಕಿಸಿ ಅಥವಾ ಹತ್ತಿರದ ತುರ್ತು ಚಿಕಿತ್ಸಾ ವಿಭಾಗಕ್ಕೆ ಹೋಗಿ. ಸಾಮಾನ್ಯ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಾಗಿ ಕಾಯಬೇಡಿ.",
     bookingStatusNeedId: "ಬುಕಿಂಗ್ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಲು ನಿಮ್ಮ ಬುಕಿಂಗ್ ಉಲ್ಲೇಖ ಸಂಖ್ಯೆಯನ್ನು ನೀಡಿ.",
@@ -53,10 +55,11 @@ export const copy: Record<Language, Record<CopyKey, string>> = {
     generic: "ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್, ಸೇವೆಗಳು, ವೈದ್ಯರು ಅಥವಾ ಕ್ಲಿನಿಕ್ ಮಾಹಿತಿಗೆ ನಾನು ಸಹಾಯ ಮಾಡಬಹುದು. ನಿಮಗೆ ಏನು ಬೇಕು?",
     needMore: "ಸಹಾಯ ಮಾಡಲು ಸ್ವಲ್ಪ ಹೆಚ್ಚಿನ ವಿವರ ನೀಡುತ್ತೀರಾ?",
     slotAndConsent: "ಕೆಳಗಿನ ಸಮಯವನ್ನು ಆಯ್ಕೆಮಾಡಿ. ಕಾಯ್ದಿರಿಸುವ ಮೊದಲು ಬುಕಿಂಗ್ ಫಾರ್ಮ್ ನಿಮ್ಮ ಒಪ್ಪಿಗೆ ಕೇಳುತ್ತದೆ.",
-    toolFailure: "ಕ್ಲಿನಿಕ್ ವ್ಯವಸ್ಥೆಯನ್ನು ಸಂಪರ್ಕಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಕ್ಲಿನಿಕ್ ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ಸಂಪರ್ಕಿಸುತ್ತೇನೆ.",
+    toolFailure: "ಕ್ಲಿನಿಕ್ ವ್ಯವಸ್ಥೆಯನ್ನು ಸಂಪರ್ಕಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಕೆಳಗಿನ ವಿವರಗಳನ್ನು ಬಳಸಿ ಕ್ಲಿನಿಕ್ ಸಿಬ್ಬಂದಿಯನ್ನು ಸಂಪರ್ಕಿಸಿ.",
     faqTranslationUnavailable: "ಕ್ಲಿನಿಕ್ ಮಾಹಿತಿ ಸಿಕ್ಕಿದೆ, ಆದರೆ ಈಗ ಅದನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ಅನುವಾದಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ. ಕ್ಲಿನಿಕ್ ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ಸಂಪರ್ಕಿಸಬಹುದು.",
   },
   hi: {
+    aiUnavailable: "सहायक अभी अस्थायी रूप से उपलब्ध नहीं है। इस सत्र में आपकी बुकिंग पसंद सुरक्षित हैं। कृपया थोड़ी देर बाद संदेश फिर भेजें।",
     chooseService: "आप कौन-सी सेवा बुक करना चाहते हैं?",
     chooseDoctor: "आप किस डॉक्टर को पसंद करेंगे?",
     askDate: "आपके लिए कौन-सी तारीख ठीक रहेगी? आप कल या शुक्रवार कह सकते हैं।",
@@ -64,7 +67,7 @@ export const copy: Record<Language, Record<CopyKey, string>> = {
     chooseSlot: "ये उपलब्ध समय हैं। कृपया एक चुनें।",
     noSlots: "आपकी पसंद के अनुसार कोई समय नहीं मिला। क्या आप दूसरी तारीख या डॉक्टर आज़माना चाहेंगे?",
     clinicInfoMissing: "क्लिनिक की यह जानकारी उपलब्ध नहीं है। मैं आपको क्लिनिक टीम से जोड़ सकता हूँ।",
-    handoff: "मैं मदद के लिए आपको क्लिनिक टीम से जोड़ता हूँ।",
+    handoff: "मदद के लिए नीचे दिए गए विवरण से क्लिनिक टीम से संपर्क करें।",
     medicalBoundary: "मैं बीमारी का निदान या इलाज की सलाह नहीं दे सकता। मैं अपॉइंटमेंट बुक करने या योग्य क्लिनिक स्टाफ से जुड़ने में मदद कर सकता हूँ।",
     emergency: "इसमें तुरंत चिकित्सा सहायता की ज़रूरत हो सकती है। कृपया अभी स्थानीय आपातकालीन सेवा से संपर्क करें या नज़दीकी आपातकालीन विभाग जाएँ। सामान्य अपॉइंटमेंट का इंतज़ार न करें।",
     bookingStatusNeedId: "स्थिति देखने के लिए कृपया अपना बुकिंग संदर्भ दें।",
@@ -77,7 +80,7 @@ export const copy: Record<Language, Record<CopyKey, string>> = {
     generic: "मैं अपॉइंटमेंट, सेवाओं, डॉक्टरों या क्लिनिक की जानकारी में मदद कर सकता हूँ। आप क्या करना चाहेंगे?",
     needMore: "मदद के लिए थोड़ी और जानकारी देंगे?",
     slotAndConsent: "नीचे से समय चुनें। उसे सुरक्षित करने से पहले बुकिंग फ़ॉर्म आपकी सहमति माँगेगा।",
-    toolFailure: "मैं क्लिनिक सिस्टम तक नहीं पहुँच पाया। मैं आपको क्लिनिक टीम से जोड़ता हूँ।",
+    toolFailure: "क्लिनिक सिस्टम से संपर्क नहीं हो पाया। कृपया नीचे दिए गए विवरण से क्लिनिक टीम से संपर्क करें।",
     faqTranslationUnavailable: "क्लिनिक की जानकारी मिली, लेकिन अभी उसका सुरक्षित अनुवाद नहीं कर सकता। मैं आपको क्लिनिक टीम से जोड़ सकता हूँ।",
   },
 };

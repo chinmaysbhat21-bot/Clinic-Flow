@@ -1,3 +1,4 @@
+import { initializeDiagnostics } from './diagnostic-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -13,6 +14,9 @@ export function openDb(path:string){
  db.exec(`
  CREATE TABLE IF NOT EXISTS clinics(id TEXT PRIMARY KEY,name TEXT NOT NULL,adapter TEXT NOT NULL,config TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS admins(id TEXT PRIMARY KEY,clinic_id TEXT NOT NULL REFERENCES clinics(id),email TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'OWNER');
+ CREATE TABLE IF NOT EXISTS clinical_briefing_access(
+ admin_id TEXT PRIMARY KEY REFERENCES admins(id) ON DELETE CASCADE,
+ clinic_id TEXT NOT NULL REFERENCES clinics(id),granted_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS doctors(id TEXT PRIMARY KEY,clinic_id TEXT NOT NULL REFERENCES clinics(id),name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,schedule TEXT NOT NULL,specialization TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS services(id TEXT PRIMARY KEY,clinic_id TEXT NOT NULL REFERENCES clinics(id),name TEXT NOT NULL,duration INTEGER NOT NULL CHECK(duration>0),fee INTEGER NOT NULL CHECK(fee>=0),active INTEGER NOT NULL DEFAULT 1,description TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS doctor_services(doctor_id TEXT REFERENCES doctors(id),service_id TEXT REFERENCES services(id),PRIMARY KEY(doctor_id,service_id));
@@ -20,6 +24,7 @@ export function openDb(path:string){
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,clinic_id TEXT NOT NULL REFERENCES clinics(id),created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS admin_sessions(token_hash TEXT PRIMARY KEY,clinic_id TEXT NOT NULL,expires_at INTEGER NOT NULL,admin_id TEXT REFERENCES admins(id));
  CREATE TABLE IF NOT EXISTS consents(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id),clinic_id TEXT NOT NULL,booking INTEGER NOT NULL,briefing INTEGER NOT NULL,created_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS booking_patient_names(hold_id TEXT PRIMARY KEY REFERENCES holds(id) ON DELETE CASCADE, name TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS patients(id TEXT PRIMARY KEY,clinic_id TEXT NOT NULL,phone TEXT NOT NULL,UNIQUE(clinic_id,phone));
  CREATE TABLE IF NOT EXISTS holds(id TEXT PRIMARY KEY,clinic_id TEXT NOT NULL,session_id TEXT NOT NULL,doctor_id TEXT NOT NULL,service_id TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,fee INTEGER NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL,phone TEXT,external_id TEXT);
  CREATE INDEX IF NOT EXISTS holds_overlap ON holds(doctor_id,start,end,expires_at);
@@ -92,6 +97,7 @@ export function openDb(path:string){
  ensureColumn(db,'appointments','fee','INTEGER');
  ensureColumn(db,'appointments','duration','INTEGER');
  });
+ initializeDiagnostics(db);
  return db;
 }
 export type DB=ReturnType<typeof openDb>;
@@ -111,10 +117,10 @@ export function transaction<T>(db:DB,fn:()=>T):T {db.exec('BEGIN IMMEDIATE');try
 export function seed(db:DB,password?:string){
  if(db.prepare('SELECT id FROM clinics LIMIT 1').get()){
  if(password)for(const row of db.prepare('SELECT id FROM clinics').all()){const id=String(row.id),email=`${id}@demo.invalid`;if(!db.prepare('SELECT id FROM admins WHERE email=?').get(email)){const salt=randomUUID();db.prepare('INSERT INTO admins(id,clinic_id,email,salt,password_hash,role) VALUES(?,?,?,?,?,?)').run(randomUUID(),id,email,salt,scryptSync(password,salt,64).toString('hex'),'OWNER');}}return;}
- transaction(db,()=>{for(const [id,name,adapter,color] of [['lotus','Lotus Dental Demo','mock','#247c74'],['harbor','Harbor Medical Demo','google','#2255aa']]){
+ transaction(db,()=>{for(const [id,name,adapter,color] of [['lotus','Lotus Clinic','mock','#247c74'],['harbor','Harbor Medical Demo','google','#2255aa']]){
  const config={timezone:'Asia/Kolkata',holdSeconds:300,operatingHours:{start:9,end:17},languages:['en','kn','hi'],branding:{color},greeting:`Welcome to ${name}`,handoff:'+910000000000',emergency:'For an emergency, contact local emergency services.',faqs:[{question:'Is this a demo?',answer:'Yes. Use fictional patient data only.'}],refundCutoffHours:24};
  db.prepare('INSERT INTO clinics VALUES(?,?,?,?)').run(id,name,adapter,JSON.stringify(config));
- db.prepare('INSERT INTO doctors(id,clinic_id,name,active,schedule,specialization) VALUES(?,?,?,?,?,?)').run(`${id}-doctor`,id,id==='lotus'?'Dr Demo Meera':'Dr Demo Arjun',1,JSON.stringify({days:[1,2,3,4,5,6],start:9,end:17}),'');
+ db.prepare('INSERT INTO doctors(id,clinic_id,name,active,schedule,specialization) VALUES(?,?,?,?,?,?)').run(`${id}-doctor`,id,id==='lotus'?'Dr Meera':'Dr Demo Arjun',1,JSON.stringify({days:[1,2,3,4,5,6],start:9,end:17}),'');
  db.prepare('INSERT INTO services(id,clinic_id,name,duration,fee,active,description) VALUES(?,?,?,?,?,?,?)').run(`${id}-consult`,id,'Consultation',30,50000,1,'');
  db.prepare('INSERT INTO doctor_services VALUES(?,?)').run(`${id}-doctor`,`${id}-consult`);
  if(password){const salt=randomUUID();db.prepare('INSERT INTO admins(id,clinic_id,email,salt,password_hash,role) VALUES(?,?,?,?,?,?)').run(randomUUID(),id,`${id}@demo.invalid`,salt,scryptSync(password,salt,64).toString('hex'),'OWNER');}

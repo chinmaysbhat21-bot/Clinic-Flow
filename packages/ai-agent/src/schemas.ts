@@ -26,6 +26,8 @@ export const ExtractedIntentSchema = z.object({
   bookingId: z.string().nullable(),
   faqTopic: z.string().nullable(),
   patientReportedConcern: z.string().nullable(),
+  followUpQuestion: z.string().trim().min(1).max(240).nullable().optional(),
+  conversationalAnswer: z.string().trim().min(1).max(1200).nullable().optional(),
 }).strict();
 
 export const SlotSchema = z.object({
@@ -33,7 +35,7 @@ export const SlotSchema = z.object({
   end: z.string().datetime({ offset: true }),
 }).strict();
 
-export const DoctorSchema = z.object({ id: z.string().min(1), name: z.string().min(1) });
+export const DoctorSchema = z.object({ id: z.string().min(1), name: z.string().min(1), specialization: z.string().optional(), serviceIds: z.array(z.string()).optional() });
 export const ServiceSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),

@@ -1,3 +1,4 @@
+import { diagnosticCart } from './diagnostic-cart.js';
 import { randomUUID,randomInt,scryptSync,timingSafeEqual,createHmac } from 'node:crypto';
 import { expireHolds,transaction,type DB } from './db.js';
 import type { BookingAdapter,Slot } from '../../../packages/shared/src/index.js';
@@ -24,8 +25,13 @@ export class Engine {
  hold(clinic:string,session:string,id:string,active=true){const h=this.one('SELECT * FROM holds WHERE id=? AND clinic_id=? AND session_id=?',id,clinic,session);requireThat(h,'NOT_FOUND','Hold not found',404);if(active)requireThat(h.expires_at>this.now()&&!['EXPIRED','CANCELLED'].includes(h.state),'HOLD_EXPIRED');return h;}
  booking(clinic:string,session:string,id:string){const a=this.one('SELECT * FROM appointments WHERE id=? AND clinic_id=? AND session_id=?',id,clinic,session);requireThat(a,'NOT_FOUND','Booking not found',404);return a;}
  slots(clinic:string,doctorId:string,serviceId:string,date:string):Slot[]{
- const c=this.clinic(clinic);const d=this.one('SELECT * FROM doctors WHERE id=? AND clinic_id=? AND active=1',doctorId,clinic);const s=this.one('SELECT * FROM services WHERE id=? AND clinic_id=? AND active=1',serviceId,clinic);
- requireThat(d&&s&&this.one('SELECT 1 FROM doctor_services WHERE doctor_id=? AND service_id=?',doctorId,serviceId),'INVALID_SELECTION');
+ const c=this.clinic(clinic);
+ const diagnostic=this.one('SELECT * FROM diagnostic_tests WHERE id=? AND clinic_id=?',serviceId,clinic)??diagnosticCart(this.db,clinic,serviceId);
+ const d=diagnostic?this.one('SELECT * FROM diagnostic_resources WHERE id=? AND clinic_id=? AND active=1',doctorId,clinic):this.one('SELECT * FROM doctors WHERE id=? AND clinic_id=? AND active=1',doctorId,clinic);
+ const s=diagnostic?{...diagnostic,active:diagnostic.active&&diagnostic.bookable&&!diagnostic.referral_required}:this.one('SELECT * FROM services WHERE id=? AND clinic_id=? AND active=1',serviceId,clinic);
+ if(diagnostic)requireThat(c.adapter==='mock'&&d?.capacity===1,'DIAGNOSTIC_RESOURCE_UNSUPPORTED','This resource requires clinic scheduling support');
+ if(diagnostic)requireThat(diagnostic.active&&diagnostic.bookable&&!diagnostic.referral_required,'DIAGNOSTIC_APPROVAL_REQUIRED','This test requires clinic approval');
+ requireThat(d&&s&&(diagnostic?diagnostic.resource_id===doctorId:this.one('SELECT 1 FROM doctor_services WHERE doctor_id=? AND service_id=?',doctorId,serviceId)),'INVALID_SELECTION');
  const schedule=JSON.parse(d.schedule);const day=new Date(`${date}T00:00:00Z`).getUTCDay();if(!schedule.days.includes(day))return [];
  if(Array.isArray(c.config.holidays)&&c.config.holidays.some((h:{date?:string})=>h?.date===date))return [];
  const rawBreaks=[...(Array.isArray(c.config.breaks)?c.config.breaks:[]),...(Array.isArray(schedule.breaks)?schedule.breaks:[])];
@@ -53,13 +59,13 @@ export class Engine {
  async reserve(clinic:string,session:string,input:{doctorId:string;serviceId:string;start:string}):Promise<Row>{
  this.consent(clinic,session);const date=clinicDate(Date.parse(input.start),this.clinic(clinic).config.timezone);const start=new Date(input.start).toISOString();
  const candidate=(await this.available(clinic,input.doctorId,input.serviceId,date)).find(s=>s.start===start);requireThat(candidate,'SLOT_UNAVAILABLE',undefined,409);
- const h=transaction(this.db,()=>{requireThat(this.slots(clinic,input.doctorId,input.serviceId,date).some(s=>s.start===start&&s.end===candidate.end),'SLOT_UNAVAILABLE',undefined,409);const s=this.one('SELECT fee FROM services WHERE id=?',input.serviceId)!;const id=randomUUID(),expires=this.now()+this.clinic(clinic).config.holdSeconds*1000;
+ const h=transaction(this.db,()=>{requireThat(this.slots(clinic,input.doctorId,input.serviceId,date).some(s=>s.start===start&&s.end===candidate.end),'SLOT_UNAVAILABLE',undefined,409);const s=this.one('SELECT fee FROM services WHERE id=? AND clinic_id=?',input.serviceId,clinic)??this.one('SELECT fee FROM diagnostic_tests WHERE id=? AND clinic_id=?',input.serviceId,clinic)??diagnosticCart(this.db,clinic,input.serviceId)!;const id=randomUUID(),expires=this.now()+this.clinic(clinic).config.holdSeconds*1000;
  this.run('INSERT INTO holds(id,clinic_id,session_id,doctor_id,service_id,start,end,fee,expires_at,state) VALUES(?,?,?,?,?,?,?,?,?,?)',id,clinic,session,input.doctorId,input.serviceId,start,candidate.end,s.fee,expires,'HELD');return this.hold(clinic,session,id);});
  try{const external=await this.adapters(clinic).holdSlot({id:h.id,doctorId:h.doctor_id,start:h.start,end:h.end,expiresAt:new Date(h.expires_at).toISOString()});this.run('UPDATE holds SET external_id=? WHERE id=?',external,h.id);return {...h,external_id:external};}catch(e){this.run("UPDATE holds SET state='CANCELLED' WHERE id=?",h.id);throw e;}
  }
  sendOtp(clinic:string,session:string,id:string,phone:string){const delivery=transaction(this.db,()=>{const h=this.hold(clinic,session,id);requireThat(['HELD','OTP_VERIFIED'].includes(h.state),'INVALID_STATE');const prior=this.one('SELECT * FROM otps WHERE hold_id=?',id);requireThat(!prior||this.now()-prior.sent_at>=60000,'OTP_COOLDOWN',undefined,429);
  const code=String(randomInt(100000,1000000)),salt=randomUUID();this.run('INSERT OR REPLACE INTO otps VALUES(?,?,?,?,?,?,0,?,0)',id,session,phone,scryptSync(code,salt,32).toString('hex'),salt,this.now()+180000,this.now());this.run("UPDATE holds SET state='HELD',phone=NULL WHERE id=?",id);return code;});this.otpSink(id,delivery,phone);return {delivery:'DEVELOPMENT_OUTBOX',expiresIn:180};}
- verifyOtp(clinic:string,session:string,id:string,phone:string,code:string){const valid=transaction(this.db,()=>{const h=this.hold(clinic,session,id);requireThat(h.state==='HELD','OTP_INVALID_OR_EXPIRED');const otp=this.one('SELECT * FROM otps WHERE hold_id=? AND session_id=? AND phone=?',id,session,phone);requireThat(otp&&!otp.consumed&&otp.expires_at>this.now()&&otp.attempts<5,'OTP_INVALID_OR_EXPIRED');this.run('UPDATE otps SET attempts=attempts+1 WHERE hold_id=?',id);if(!equal(otp.hash,scryptSync(code,otp.salt,32).toString('hex')))return false;this.run('UPDATE otps SET consumed=1 WHERE hold_id=?',id);this.run("UPDATE holds SET state='OTP_VERIFIED',phone=? WHERE id=?",phone,id);return true;});requireThat(valid,'OTP_INVALID_OR_EXPIRED');return {state:'OTP_VERIFIED'};}
+ verifyOtp(clinic:string,session:string,id:string,phone:string,code:string,patientName?:string){const valid=transaction(this.db,()=>{const h=this.hold(clinic,session,id);requireThat(h.state==='HELD','OTP_INVALID_OR_EXPIRED');const otp=this.one('SELECT * FROM otps WHERE hold_id=? AND session_id=? AND phone=?',id,session,phone);requireThat(otp&&!otp.consumed&&otp.expires_at>this.now()&&otp.attempts<5,'OTP_INVALID_OR_EXPIRED');this.run('UPDATE otps SET attempts=attempts+1 WHERE hold_id=?',id);if(!equal(otp.hash,scryptSync(code,otp.salt,32).toString('hex')))return false;this.run('UPDATE otps SET consumed=1 WHERE hold_id=?',id);this.run("UPDATE holds SET state='OTP_VERIFIED',phone=? WHERE id=?",phone,id);if(patientName)this.run('INSERT INTO booking_patient_names(hold_id,name) VALUES(?,?)',id,patientName);return true;});requireThat(valid,'OTP_INVALID_OR_EXPIRED');return {state:'OTP_VERIFIED'};}
  async confirm(clinic:string,session:string,id:string){
  const a=transaction(this.db,()=>{
  const h=this.hold(clinic,session,id,false);
@@ -140,14 +146,18 @@ export class Engine {
    return this.booking(clinic,session,id);
   });
  }
- briefing(clinic:string,session:string,id:string,summary:string,destination?:string){
+ briefing(clinic:string,session:string,id:string,summary:string,destination?:string,dashboardOnly=false){
   return transaction(this.db,()=>{
    const a=this.booking(clinic,session,id);
    requireThat(a.state==='CONFIRMED','BOOKING_NOT_CONFIRMED');
    this.consent(clinic,session,true);
-   requireThat(destination,'BRIEFING_DESTINATION_NOT_CONFIGURED');
+   requireThat(dashboardOnly||destination,'BRIEFING_DESTINATION_NOT_CONFIGURED');
    requireThat(this.one('SELECT id FROM doctors WHERE id=? AND clinic_id=?',a.doctor_id,clinic),'INVALID_DOCTOR');
    this.run('INSERT OR IGNORE INTO briefings VALUES(?,?,?,?)',id,clinic,summary,this.now());
+   if(dashboardOnly){
+    this.run('UPDATE briefings SET summary=? WHERE appointment_id=? AND clinic_id=?',summary,id,clinic);
+    return {status:'SAVED',delivered:false};
+   }
    this.notify(clinic,id,'BRIEFING');
    return {status:'SIMULATED',delivered:false};
   });
