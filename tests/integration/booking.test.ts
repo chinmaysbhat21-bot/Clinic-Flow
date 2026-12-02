@@ -1,3 +1,4 @@
+import { demoDiagnosticCatalog, seedDemoDiagnostics } from '../../apps/api/src/demo-diagnostics.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -36,13 +37,14 @@ test('additive migration preserves existing clinic data across reopen', () => {
   const legacy=openDb(path);
   try {
    seed(legacy);
-   legacy.exec('DROP TABLE booking_operations; DROP TABLE payment_order_attempts;');
+   legacy.exec('DROP TABLE booking_operations; DROP TABLE payment_order_attempts; DROP TABLE clinical_briefing_access;');
   } finally {legacy.close();}
   const migrated=openDb(path);
   try {
    assert.equal(migrated.prepare('SELECT COUNT(*) AS count FROM clinics').get()?.count,2);
    assert.equal(migrated.prepare('SELECT COUNT(*) AS count FROM booking_operations').get()?.count,0);
    assert.equal(migrated.prepare('SELECT COUNT(*) AS count FROM payment_order_attempts').get()?.count,0);
+   assert.equal(migrated.prepare('SELECT COUNT(*) AS count FROM clinical_briefing_access').get()?.count,0);
   } finally {migrated.close();}
  } finally {rmSync(directory,{recursive:true});}
 });
@@ -143,7 +145,7 @@ async function fixture(path = ':memory:', webhookSecret='fixture-webhook-secret'
  const consent=()=>request('/api/consent','POST',{booking:true,briefing:true},session);
  const input={doctorId:'lotus-doctor',serviceId:'lotus-consult',start:'2026-12-01T03:30:00.000Z'};
  const reserve=()=>request('/api/holds','POST',input,session);
- async function verifiedHold(){await consent();const h=(await reserve()).data;await request('/api/otp/send','POST',{holdId:h.id,phone:'+919999999999'},session);const r=await request('/api/otp/verify','POST',{holdId:h.id,phone:'+919999999999',code:codes.get(h.id)},session);assert.equal(r.status,200);return h;}
+ async function verifiedHold(patientName?:string){await consent();const h=(await reserve()).data;await request('/api/otp/send','POST',{holdId:h.id,phone:'+919999999999'},session);const r=await request('/api/otp/verify','POST',{holdId:h.id,phone:'+919999999999',code:codes.get(h.id),patientName},session);assert.equal(r.status,200);return h;}
  async function pay(id:string){const r=await request('/api/payments/order','POST',{holdId:id},session);assert.equal(r.status,200,JSON.stringify(r));const order=r.data;const paymentId=randomUUID();captured.set(paymentId,{order:order.orderId,amount:order.amount});const body={holdId:id,razorpay_order_id:order.orderId,razorpay_payment_id:paymentId,razorpay_signature:signature(provider.secret,`${order.orderId}|${paymentId}`)};return {body,verify:()=>request('/api/payments/verify','POST',body,session)};}
  async function webhook(eventId:string,event:string,id:string,order_id:string,valid=true){
   const payload=event.startsWith('refund.')?{refund:{entity:{id,payment_id:order_id}}}:{payment:{entity:{id,order_id}}};
@@ -450,12 +452,12 @@ test('timeout after external cancellation survives restart without repeating can
   } finally {db.close();}
  } finally {rmSync(directory,{recursive:true});}
 });
-test('chat returns localized structured actions based on backend catalog and availability',async()=>{const extractor:IntentExtractor={async extract(){return {intent:'book_appointment',service:'Consultation',doctor:'Dr Demo Meera',specialization:null,preferredDate:'2026-12-01',timePreference:'morning',bookingId:null,faqTopic:null,patientReportedConcern:null};}};const f=await fixture(':memory:','fixture-webhook-secret',extractor);try{const available=await f.request('/api/slots?doctorId=lotus-doctor&serviceId=lotus-consult&date=2026-12-01','GET',undefined,f.session);const chat=await f.request('/api/chat','POST',{message:'Book a consultation with Dr Demo Meera tomorrow morning',language:'en'},f.session);assert.equal(chat.status,200,JSON.stringify(chat));assert.equal(chat.data.language,'en');assert.equal(chat.data.actions[0].type,'SELECT_SLOT');assert.deepEqual(chat.data.actions[0].slots,available.data.filter((slot:{start:string})=>{const hour=new Date(new Date(slot.start).getTime()+19800000).getUTCHours();return hour>=5&&hour<12;}));assert.equal(chat.data.state,undefined);}finally{await f.close();}});
+test('chat returns localized structured actions based on backend catalog and availability',async()=>{const extractor:IntentExtractor={async extract(){return {intent:'book_appointment',service:'Consultation',doctor:'Dr Meera',specialization:null,preferredDate:'2026-12-01',timePreference:'morning',bookingId:null,faqTopic:null,patientReportedConcern:null};}};const f=await fixture(':memory:','fixture-webhook-secret',extractor);try{const available=await f.request('/api/slots?doctorId=lotus-doctor&serviceId=lotus-consult&date=2026-12-01','GET',undefined,f.session);const chat=await f.request('/api/chat','POST',{message:'Book a consultation with Dr Meera tomorrow morning',language:'en'},f.session);assert.equal(chat.status,200,JSON.stringify(chat));assert.equal(chat.data.language,'en');assert.equal(chat.data.actions[0].type,'SELECT_SLOT');assert.deepEqual(chat.data.actions[0].slots,available.data.filter((slot:{start:string})=>{const hour=new Date(new Date(slot.start).getTime()+19800000).getUTCHours();return hour>=5&&hour<12;}));assert.equal(chat.data.state,undefined);}finally{await f.close();}});
 test('fictional chat booking smoke flow uses backend availability through confirmation',async()=>{
- const extractor:IntentExtractor={async extract(){return {intent:'book_appointment',service:'Consultation',doctor:'Dr Demo Meera',specialization:null,preferredDate:'2026-12-01',timePreference:'morning',bookingId:null,faqTopic:null,patientReportedConcern:null};}};
+ const extractor:IntentExtractor={async extract(){return {intent:'book_appointment',service:'Consultation',doctor:'Dr Meera',specialization:null,preferredDate:'2026-12-01',timePreference:'morning',bookingId:null,faqTopic:null,patientReportedConcern:null};}};
  const f=await fixture(':memory:','fixture-webhook-secret',extractor);
  try{
-  const chat=await f.request('/api/chat','POST',{message:'Book a consultation with Dr Demo Meera tomorrow morning',language:'en'},f.session);
+  const chat=await f.request('/api/chat','POST',{message:'Book a consultation with Dr Meera tomorrow morning',language:'en'},f.session);
   assert.equal(chat.status,200,JSON.stringify(chat));
   const action=chat.data.actions[0];
   assert.equal(action.type,'SELECT_SLOT');
@@ -477,7 +479,7 @@ test('fictional chat booking smoke flow uses backend availability through confir
   assert.deepEqual(Object.keys(confirmed.data).sort(),['id','reference','doctor_id','service_id','start','end','state','fee','duration'].sort());
  }finally{await f.close();}
 });
-test('chat briefing is stored only with backend consent and a confirmed booking',async()=>{const extractor:IntentExtractor={async extract(){return {intent:'other',service:null,doctor:null,specialization:null,preferredDate:null,timePreference:null,bookingId:null,faqTopic:null,patientReportedConcern:'Patient reports tooth pain for three days.'};}};const f=await fixture(':memory:','fixture-webhook-secret',extractor,'doctor@example.invalid');try{const first=await f.request('/api/chat','POST',{message:'My tooth has hurt for three days',language:'en'},f.session);assert.equal(first.data.briefingCandidate,undefined);assert.equal(f.engine.all('SELECT * FROM briefings').length,0);const hold=await f.verifiedHold(),payment=await f.pay(hold.id);await payment.verify();const confirmed=await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session);assert.equal(confirmed.status,200);const second=await f.request('/api/chat','POST',{message:'Please include my concern',language:'en'},f.session);assert.equal(second.data.briefingCandidate,undefined);const saved=f.engine.one('SELECT summary FROM briefings WHERE clinic_id=?','lotus');assert.ok(saved);assert.match(saved.summary,/Patient reports tooth pain for three days/);assert.match(saved.summary,/not a medical diagnosis/);const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});const details=await f.request('/api/admin/appointments/'+confirmed.data.id,'GET',undefined,undefined,'lotus',login.data.token);assert.equal(details.data.patientBriefing,saved.summary);f.input.start='2026-12-02T03:30:00.000Z';const otherHold=await f.verifiedHold();await (await f.pay(otherHold.id)).verify();const otherBooking=await f.engine.confirm('lotus',f.session,otherHold.id);await f.request('/api/chat','POST',{message:'Please include my concern',language:'en'},f.session);assert.equal(f.engine.one('SELECT summary FROM briefings WHERE appointment_id=?',otherBooking.id),undefined);assert.equal(f.engine.all("SELECT * FROM outbox WHERE kind='BRIEFING'").length,1);}finally{await f.close();}});
+test('chat briefing is stored only with backend consent and a confirmed booking',async()=>{const extractor:IntentExtractor={async extract(){return {intent:'other',service:null,doctor:null,specialization:null,preferredDate:null,timePreference:null,bookingId:null,faqTopic:null,patientReportedConcern:'Patient reports tooth pain for three days.'};}};const f=await fixture(':memory:','fixture-webhook-secret',extractor,'doctor@example.invalid');try{const first=await f.request('/api/chat','POST',{message:'Patient reports tooth pain for three days.',language:'en'},f.session);assert.equal(first.data.briefingCandidate,undefined);assert.equal(f.engine.all('SELECT * FROM briefings').length,0);const hold=await f.verifiedHold(),payment=await f.pay(hold.id);await payment.verify();const confirmed=await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session);assert.equal(confirmed.status,200);const second=await f.request('/api/chat','POST',{message:'Patient reports tooth pain for three days.',language:'en'},f.session);assert.equal(second.data.briefingCandidate,undefined);const saved=f.engine.one('SELECT summary FROM briefings WHERE clinic_id=?','lotus');assert.ok(saved);assert.match(saved.summary,/Patient reports tooth pain for three days/);assert.match(saved.summary,/not a medical diagnosis/);const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});const details=await f.request('/api/admin/appointments/'+confirmed.data.id,'GET',undefined,undefined,'lotus',login.data.token);assert.equal(details.data.patientBriefing,undefined);f.engine.run('INSERT INTO clinical_briefing_access(admin_id,clinic_id,granted_at) VALUES(?,?,?)',login.data.adminId,'lotus',f.engine.now());const authorizedDetails=await f.request('/api/admin/appointments/'+confirmed.data.id,'GET',undefined,undefined,'lotus',login.data.token);assert.equal(authorizedDetails.data.patientBriefing,saved.summary);f.engine.run('DELETE FROM clinical_briefing_access WHERE admin_id=?',login.data.adminId);const revokedDetails=await f.request('/api/admin/appointments/'+confirmed.data.id,'GET',undefined,undefined,'lotus',login.data.token);assert.equal(revokedDetails.data.patientBriefing,undefined);f.input.start='2026-12-02T03:30:00.000Z';const otherHold=await f.verifiedHold();await (await f.pay(otherHold.id)).verify();const otherBooking=await f.engine.confirm('lotus',f.session,otherHold.id);await f.request('/api/chat','POST',{message:'Patient reports tooth pain for three days.',language:'en'},f.session);assert.equal(f.engine.one('SELECT summary FROM briefings WHERE appointment_id=?',otherBooking.id),undefined);assert.equal(f.engine.all("SELECT * FROM outbox WHERE kind='BRIEFING'").length,1);}finally{await f.close();}});
 
 test('SQLite health, consent, clinic isolation and admin authorization',async()=>{const f=await fixture();try{assert.equal((await f.request('/api/health')).data.database,'sqlite');assert.equal((await f.reserve()).error.code,'CONSENT_REQUIRED');assert.equal((await f.request('/api/admin/appointments')).status,401);await f.consent();assert.equal((await f.request('/api/slots?doctorId=harbor-doctor&serviceId=lotus-consult&date=2026-12-01','GET',undefined,f.session)).error.code,'INVALID_SELECTION');assert.equal((await f.request('/api/slots?doctorId=lotus-doctor&serviceId=lotus-consult&date=2026-12-01','GET',undefined,f.session,'harbor')).status,401);}finally{await f.close();}});
 test('concurrent HTTP holds have exactly one winner and expiry releases capacity',async()=>{const f=await fixture();try{await f.consent();const results=await Promise.all(Array.from({length:8},()=>f.reserve()));assert.equal(results.filter(r=>r.status===201).length,1);assert.equal(results.filter(r=>r.status===409).length,7);f.advance(301000);assert.equal((await f.reserve()).status,201);}finally{await f.close();}});
@@ -1438,6 +1440,8 @@ test('admin appointment details expose only a clinic-owned, consented patient br
   assert.equal((await f.request(route)).status,401);
   assert.equal((await f.request(route,'GET',undefined,undefined,'harbor',harbor)).status,404);
   const read=()=>f.request(route,'GET',undefined,undefined,'lotus',lotus);
+  assert.equal((await read()).data.patientBriefing,undefined);
+  f.engine.run("INSERT INTO clinical_briefing_access(admin_id,clinic_id,granted_at) SELECT id,clinic_id,? FROM admins WHERE email='lotus@demo.invalid'",f.engine.now());
   const detail=await read();
   assert.equal(detail.data.patientBriefing,summary);
   assert.equal(detail.data.session_id,undefined);
@@ -1445,4 +1449,177 @@ test('admin appointment details expose only a clinic-owned, consented patient br
   await f.request('/api/consent','POST',{booking:true,briefing:false},f.session);
   assert.equal((await read()).data.patientBriefing,undefined);
  }finally{await f.close();}
+});
+
+test('patient name survives confirmation and is visible only in the clinic admin views',async()=>{
+ const f=await fixture();
+ try{
+  const hold=await f.verifiedHold('  Demo Patient  ');
+  await (await f.pay(hold.id)).verify();
+  const booked=await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session);
+  assert.equal(booked.status,200);
+  assert.equal(booked.data.patientName,undefined);
+  const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});
+  const list=await f.request('/api/admin/appointments','GET',undefined,undefined,'lotus',login.data.token);
+  assert.equal(list.data.find((row:{id:string})=>row.id===booked.data.id).patientName,'Demo Patient');
+  const detail=await f.request('/api/admin/appointments/'+booked.data.id,'GET',undefined,undefined,'lotus',login.data.token);
+  assert.equal(detail.data.patientName,'Demo Patient');
+  const patient=await f.request('/api/bookings/'+booked.data.id,'GET',undefined,f.session);
+  assert.equal(patient.data.patientName,undefined);
+  const other=await f.request('/api/admin/login','POST',{email:'harbor@demo.invalid',password:'test-password-123'});
+  assert.equal((await f.request('/api/admin/appointments/'+booked.data.id,'GET',undefined,undefined,'harbor',other.data.token)).status,404);
+ }finally{await f.close();}
+});
+
+test('three intake answers require consent and stay in the clinic dashboard',async()=>{
+ const f=await fixture();
+ try{
+  const hold=await f.verifiedHold();
+  await (await f.pay(hold.id)).verify();
+  const booked=await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session);
+  const path='/api/bookings/'+booked.data.id+'/briefing';
+  const answers={concern:'Fictional tooth discomfort',onset:'Three days ago',impact:'Harder to chew'};
+  await f.request('/api/consent','POST',{booking:true,briefing:false},f.session);
+  const rejected=await f.request(path,'POST',answers,f.session);
+  assert.notEqual(rejected.status,200);
+  await f.request('/api/consent','POST',{booking:true,briefing:true},f.session);
+  assert.equal((await f.request(path,'POST',answers,f.session)).data.status,'SAVED');
+  assert.equal(f.engine.all("SELECT * FROM outbox WHERE kind='BRIEFING'").length,0);
+  const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});
+  f.engine.run('INSERT INTO clinical_briefing_access(admin_id,clinic_id,granted_at) VALUES(?,?,?)',login.data.adminId,'lotus',f.engine.now());
+  const detail=await f.request('/api/admin/appointments/'+booked.data.id,'GET',undefined,undefined,'lotus',login.data.token);
+  assert.match(detail.data.patientBriefing,/Fictional tooth discomfort[\s\S]*Three days ago[\s\S]*Harder to chew[\s\S]*No diagnosis/);
+ }finally{await f.close();}
+});
+
+test('diagnostic catalogue is clinic-scoped, searchable and preserves existing records on migration',async()=>{
+ const f=await fixture();
+ try{
+  const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});
+  const token=login.data.token;
+  const resource=await f.request('/api/admin/diagnostics/resources','POST',{name:'Demo collection station',kind:'COLLECTION_STATION',capacity:1,schedule:{days:[1,2,3,4,5],start:9,end:17},active:true},undefined,'lotus',token);
+  assert.equal(resource.status,201);
+  const input={name:'Demo CBC',abbreviation:'CBC',category:'Hematology',description:'Fictional demonstration test. Clinic review required.',fee:40000,currency:'INR',duration:15,referralRequired:true,resourceId:resource.data.id,active:true,bookable:false};
+  const created=await f.request('/api/admin/diagnostics/tests','POST',input,undefined,'lotus',token);
+  assert.equal(created.status,201,JSON.stringify(created));
+  const catalog=await f.request('/api/diagnostics/tests?search=cbc','GET',undefined,f.session);
+  assert.equal(catalog.data.length,1);
+  assert.equal(catalog.data[0].fee,40000);
+  assert.equal(catalog.data[0].referralRequired,true);
+  const other=await f.request('/api/admin/login','POST',{email:'harbor@demo.invalid',password:'test-password-123'});
+  assert.equal((await f.request('/api/admin/diagnostics/tests','GET',undefined,undefined,'harbor',other.data.token)).data.length,0);
+  assert.equal((await f.request('/api/admin/diagnostics/tests','POST',input,undefined,'harbor',other.data.token)).status,400);
+  assert.equal(f.engine.all('SELECT * FROM doctors WHERE clinic_id=?','lotus').length,1);
+ }finally{await f.close();}
+});
+
+test('diagnostic resource booking reuses OTP payment and confirmation with overlap protection',async()=>{
+ const f=await fixture();
+ try{
+  const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});
+  const token=login.data.token;
+  const resource=await f.request('/api/admin/diagnostics/resources','POST',{name:'Demo collection station',kind:'COLLECTION_STATION',capacity:1,schedule:{days:[0,1,2,3,4,5,6],start:9,end:17},active:true},undefined,'lotus',token);
+  const test=await f.request('/api/admin/diagnostics/tests','POST',{name:'Demo collection test',category:'Demo',description:'Fictional test',fee:40000,currency:'INR',duration:30,referralRequired:false,resourceId:resource.data.id,active:true,bookable:true},undefined,'lotus',token);
+  f.input.doctorId=resource.data.id;f.input.serviceId=test.data.id;
+  const slotsUrl='/api/slots?'+new URLSearchParams({doctorId:resource.data.id,serviceId:test.data.id,date:'2026-12-01'});
+  f.engine.run('UPDATE diagnostic_tests SET referral_required=1 WHERE id=?',test.data.id);
+  assert.equal((await f.request(slotsUrl,'GET',undefined,f.session)).error.code,'DIAGNOSTIC_APPROVAL_REQUIRED');
+  f.engine.run('UPDATE diagnostic_tests SET referral_required=0 WHERE id=?',test.data.id);
+  f.engine.run('UPDATE diagnostic_resources SET capacity=2 WHERE id=?',resource.data.id);
+  assert.equal((await f.request(slotsUrl,'GET',undefined,f.session)).error.code,'DIAGNOSTIC_RESOURCE_UNSUPPORTED');
+  f.engine.run('UPDATE diagnostic_resources SET capacity=1 WHERE id=?',resource.data.id);
+  const hold=await f.verifiedHold();
+  assert.equal(hold.fee,40000);
+  assert.equal((await f.reserve()).status,409);
+  await (await f.pay(hold.id)).verify();
+  const confirmed=await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session);
+  assert.equal(confirmed.status,200,JSON.stringify(confirmed));
+  assert.equal(confirmed.data.service_id,test.data.id);
+  assert.equal((await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session)).data.id,confirmed.data.id);
+  assert.equal(f.engine.all('SELECT * FROM doctors WHERE id=?',resource.data.id).length,0);
+ }finally{await f.close();}
+});
+
+
+test('diagnostic cart validates totals and eligibility and completes one combined booking',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'diagnostic-cart-'));
+ const path=join(directory,'cart.sqlite');
+ const f=await fixture(path);
+ try{
+  const login=await f.request('/api/admin/login','POST',{email:'lotus@demo.invalid',password:'test-password-123'});
+  const admin=(route:string,body:unknown)=>f.request('/api/admin/diagnostics/'+route,'POST',body,undefined,'lotus',login.data.token);
+  const resource=(await admin('resources',{name:'Collection station',kind:'COLLECTION_STATION',capacity:1,schedule:{days:[0,1,2,3,4,5,6],start:9,end:17},active:true})).data;
+  const makeTest=async(name:string,fee:number,resourceId=resource.id,referralRequired=false)=>(await admin('tests',{name,category:'Demo',description:'Fictional test',fee,currency:'INR',duration:15,referralRequired,resourceId,active:true,bookable:true})).data.id;
+  const first=await makeTest('Demo CBC',40000),second=await makeTest('Demo thyroid',60000);
+  const create=(ids:string[],extra={})=>f.request('/api/diagnostics/carts','POST',{testIds:ids,...extra},f.session);
+  assert.equal((await create([])).status,400);
+  assert.equal((await create([first,first])).error.code,'DUPLICATE_TEST');
+  assert.equal((await create([first,'unknown'])).error.code,'DIAGNOSTIC_APPROVAL_REQUIRED');
+  assert.equal((await create([first],{fee:1})).status,400);
+  const restricted=await makeTest('Referral test',10000,resource.id,true);
+  assert.equal((await create([first,restricted])).error.code,'DIAGNOSTIC_APPROVAL_REQUIRED');
+  const otherResource=(await admin('resources',{name:'Other station',kind:'COLLECTION_STATION',capacity:1,schedule:{days:[1,2,3,4,5],start:9,end:17},active:true})).data;
+  const separate=await makeTest('Other resource test',10000,otherResource.id);
+  assert.equal((await create([first,separate])).error.code,'DIAGNOSTIC_RESOURCE_MISMATCH');
+  const result=await create([first,second]);assert.equal(result.status,201,JSON.stringify(result));
+  const cart=result.data;assert.equal(cart.fee,100000);assert.equal(cart.duration,30);assert.equal(cart.items.length,2);
+  assert.equal((await create([second,first])).data.id,cart.id);
+  const reopened=openDb(path);try{assert.equal(reopened.prepare('SELECT fee FROM diagnostic_carts WHERE id=?').get(cart.id)?.fee,100000);}finally{reopened.close();}
+  const harbor=(await f.request('/api/sessions','POST',{clinicId:'harbor'})).data.sessionId;
+  assert.equal((await f.request('/api/diagnostics/carts/'+cart.id,'GET',undefined,harbor,'harbor')).status,404);
+  f.engine.run('UPDATE diagnostic_tests SET fee=1 WHERE id=?',first);
+  assert.equal((await f.request('/api/diagnostics/carts/'+cart.id,'GET',undefined,f.session)).error.code,'DIAGNOSTIC_CART_CHANGED');
+  f.engine.run('UPDATE diagnostic_tests SET fee=40000 WHERE id=?',first);
+  f.input.doctorId=resource.id;f.input.serviceId=cart.id;
+  const hold=await f.verifiedHold('Demo Patient');assert.equal(hold.fee,100000);
+  assert.equal((await f.reserve()).status,409);
+  await (await f.pay(hold.id)).verify();
+  const booking=await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session);
+  assert.equal(booking.status,200,JSON.stringify(booking));assert.equal(booking.data.fee,100000);
+  assert.equal((await f.request('/api/bookings/confirm','POST',{holdId:hold.id},f.session)).data.id,booking.data.id);
+  assert.equal(f.engine.one('SELECT COUNT(*) AS total FROM appointments')?.total,1);
+  assert.equal(f.engine.one('SELECT COUNT(*) AS total FROM payments')?.total,1);
+ }finally{await f.close();rmSync(directory,{recursive:true});}
+});
+
+
+test('expanded demo diagnostic catalog is clinic-scoped and preserves existing prices and eligibility',async()=>{
+ const f=await fixture();
+ try{
+  assert.deepEqual(seedDemoDiagnostics(f.db,'lotus'),{added:11,updated:0});
+  const catalog=await f.request('/api/diagnostics/tests','GET',undefined,f.session);
+  assert.equal(catalog.status,200);assert.equal(catalog.data.length,11);
+  for(const test of demoDiagnosticCatalog){
+   const card=catalog.data.find((row:{name:string})=>row.name===test.name);
+   assert.equal(card.description,test.description);assert.ok(card.description.length>70);
+   assert.equal(card.sampleType,'Blood');assert.ok(card.preparation.length>20);
+  }
+  const original=f.engine.one('SELECT * FROM diagnostic_tests WHERE clinic_id=? AND name=?','lotus','Complete Blood Count')!;
+  f.engine.run('UPDATE diagnostic_tests SET fee=12345,active=0,bookable=0,referral_required=1,description=? WHERE id=?','Fictional demonstration catalog entry. Legacy placeholder.',original.id);
+  assert.deepEqual(seedDemoDiagnostics(f.db,'lotus'),{added:0,updated:1});
+  const preserved=f.engine.one('SELECT * FROM diagnostic_tests WHERE id=?',original.id)!;
+  assert.equal(preserved.fee,12345);assert.equal(preserved.active,0);assert.equal(preserved.bookable,0);assert.equal(preserved.referral_required,1);
+  assert.equal(preserved.resource_id,original.resource_id);assert.equal(preserved.duration,original.duration);
+  assert.equal(preserved.description,demoDiagnosticCatalog[0].description);
+  f.engine.run('UPDATE diagnostic_tests SET description=? WHERE id=?','Clinic-reviewed custom description',original.id);
+  assert.deepEqual(seedDemoDiagnostics(f.db,'lotus'),{added:0,updated:0});
+  assert.equal(f.engine.one('SELECT description FROM diagnostic_tests WHERE id=?',original.id)?.description,'Clinic-reviewed custom description');
+  assert.equal(f.engine.one('SELECT COUNT(*) AS count FROM diagnostic_tests WHERE clinic_id=?','harbor')?.count,0);
+  assert.throws(()=>seedDemoDiagnostics(f.db,'harbor'),/mock-scheduling clinic/);
+ }finally{await f.close();}
+});
+
+test('clinical briefing grants survive restart and are never assigned by initialization',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'clinic-clinical-access-'));const path=join(directory,'clinic.db');
+ try{
+  const f=await fixture(path);
+  try{
+   assert.equal(f.engine.all('SELECT * FROM clinical_briefing_access').length,0);
+   const admin=f.engine.one("SELECT id FROM admins WHERE clinic_id='lotus'");
+   assert.ok(admin);
+   f.engine.run('INSERT INTO clinical_briefing_access VALUES(?,?,?)',admin.id,'lotus',f.engine.now());
+  }finally{await f.close();}
+  const reopened=openDb(path);
+  try{assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM clinical_briefing_access').get()?.count,1);assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM clinics').get()?.count,2);}finally{reopened.close();}
+ }finally{rmSync(directory,{recursive:true});}
 });

@@ -462,9 +462,13 @@
                             "null"
                           ]
                         },
+                        "patientName": {
+                          "type": "string",
+                          "maxLength": 100
+                        },
                         "patientBriefing": {
                           "type": "string",
-                          "description": "Optional stored patient-reported visit summary. Returned for confirmed appointments only while briefing consent remains active."
+                          "description": "Optional stored patient-reported visit summary. Returned only for confirmed appointments with active briefing consent and an explicit clinical_briefing_access grant for the authenticated administrator and clinic. Administrative role alone does not authorize clinical access."
                         },
                         "duration": {
                           "type": [
@@ -2459,7 +2463,7 @@
     "/api/slots": {
       "get": {
         "summary": "Return advisory availability filtered by local schedules, overlaps, blocks and adapter busy time.",
-        "description": "Return advisory availability filtered by local schedules, overlaps, blocks and adapter busy time.",
+        "description": "Return advisory availability filtered by local schedules, overlaps, blocks and adapter busy time. For diagnostic bookings, doctorId is the diagnostic resource ID and serviceId is the diagnostic test ID. Only mock scheduling with capacity one is currently supported. Referral-required or non-bookable tests are rejected.",
         "x-implementation-status": "IMPLEMENTED AND VERIFIED",
         "x-owner": "Chinmay",
         "x-source": "apps/api/src/server.ts:createApp",
@@ -3279,6 +3283,11 @@
                     "type": "string",
                     "pattern": "^\\+[1-9]\\d{7,14}$"
                   },
+                  "patientName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
                   "code": {
                     "type": "string",
                     "pattern": "^\\d{6}$"
@@ -3730,8 +3739,12 @@
               }
             }
           },
-          "413": { "description": "WEBHOOK_BODY_TOO_LARGE" },
-          "415": { "description": "WEBHOOK_ENCODING_UNSUPPORTED" },
+          "413": {
+            "description": "WEBHOOK_BODY_TOO_LARGE"
+          },
+          "415": {
+            "description": "WEBHOOK_ENCODING_UNSUPPORTED"
+          },
           "429": {
             "description": "RATE_LIMIT",
             "content": {
@@ -3779,8 +3792,22 @@
                       "order": {
                         "description": "Required for order.paid and must match payment.entity.order_id.",
                         "type": "object",
-                        "properties": { "entity": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] } },
-                        "required": ["entity"]
+                        "properties": {
+                          "entity": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "entity"
+                        ]
                       },
                       "payment": {
                         "type": "object",
@@ -4507,7 +4534,10 @@
                       "type": "object",
                       "properties": {
                         "status": {
-                          "const": "SIMULATED"
+                          "enum": [
+                            "SIMULATED",
+                            "SAVED"
+                          ]
                         },
                         "delivered": {
                           "const": false
@@ -4615,16 +4645,47 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "patientReportedSummary": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2000
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "patientReportedSummary"
+                    ],
+                    "properties": {
+                      "patientReportedSummary": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "concern",
+                      "onset",
+                      "impact"
+                    ],
+                    "properties": {
+                      "concern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 450
+                      },
+                      "onset": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 450
+                      },
+                      "impact": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 450
+                      }
+                    }
                   }
-                },
-                "required": [
-                  "patientReportedSummary"
                 ]
               },
               "example": {
@@ -4652,8 +4713,13 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ChatRequest" },
-              "example": { "message": "I need a dental consultation tomorrow morning.", "language": "en" }
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              },
+              "example": {
+                "message": "I need a dental consultation tomorrow morning.",
+                "language": "en"
+              }
             }
           }
         },
@@ -4665,11 +4731,21 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "ok": { "const": true },
-                    "data": { "$ref": "#/components/schemas/ChatResponse" },
-                    "requestId": { "type": "string" }
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatResponse"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
                   },
-                  "required": ["ok", "data", "requestId"]
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId"
+                  ]
                 }
               }
             }
@@ -8445,6 +8521,155 @@
           }
         ]
       }
+    },
+    "/api/diagnostics/tests": {
+      "get": {
+        "summary": "List active clinic diagnostic tests; filter by search and category",
+        "security": [
+          {
+            "PatientSession": []
+          }
+        ],
+        "description": "Requires the existing clinic and patient session headers. Diagnostic booking currently supports mock scheduling with single-capacity resources. Referral-required tests are blocked.",
+        "responses": {
+          "200": {
+            "description": "Standard ok/data/requestId envelope. Tests include resourceId, fee in minor INR units, duration, bookable and referralRequired; resources include id, name and schedule."
+          },
+          "401": {
+            "description": "Invalid or expired patient session"
+          }
+        }
+      }
+    },
+    "/api/diagnostics/categories": {
+      "get": {
+        "summary": "List clinic diagnostic categories",
+        "security": [
+          {
+            "PatientSession": []
+          }
+        ],
+        "description": "Requires the existing clinic and patient session headers. Diagnostic booking currently supports mock scheduling with single-capacity resources. Referral-required tests are blocked.",
+        "responses": {
+          "200": {
+            "description": "Standard ok/data/requestId envelope. Tests include resourceId, fee in minor INR units, duration, bookable and referralRequired; resources include id, name and schedule."
+          },
+          "401": {
+            "description": "Invalid or expired patient session"
+          }
+        }
+      }
+    },
+    "/api/diagnostics/resources": {
+      "get": {
+        "summary": "List active single-capacity diagnostic resources",
+        "security": [
+          {
+            "PatientSession": []
+          }
+        ],
+        "description": "Requires the existing clinic and patient session headers. Diagnostic booking currently supports mock scheduling with single-capacity resources. Referral-required tests are blocked.",
+        "responses": {
+          "200": {
+            "description": "Standard ok/data/requestId envelope. Tests include resourceId, fee in minor INR units, duration, bookable and referralRequired; resources include id, name and schedule."
+          },
+          "401": {
+            "description": "Invalid or expired patient session"
+          }
+        }
+      }
+    },
+    "/api/diagnostics/carts": {
+      "post": {
+        "summary": "Validate diagnostic cart and snapshot combined collection price",
+        "security": [
+          {
+            "PatientSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "testIds"
+                ],
+                "properties": {
+                  "testIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "example": {
+                "testIds": [
+                  "clinic-cbc",
+                  "clinic-thyroid"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Standard ok/data/requestId envelope. Data contains id, name, fee in minor INR units, duration, resourceId, items [{id,name,fee}], bookable:true and referralRequired:false."
+          },
+          "400": {
+            "description": "Invalid selection, duplicate tests, referral restriction or incompatible resource"
+          },
+          "401": {
+            "description": "Invalid session"
+          },
+          "409": {
+            "description": "Test prices, duration or resource changed; review cart again"
+          }
+        }
+      }
+    },
+    "/api/diagnostics/carts/{id}": {
+      "get": {
+        "summary": "Retrieve and revalidate a clinic diagnostic cart",
+        "security": [
+          {
+            "PatientSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Standard ok/data/requestId envelope. Data contains id, name, fee in minor INR units, duration, resourceId, items [{id,name,fee}], bookable:true and referralRequired:false."
+          },
+          "400": {
+            "description": "Invalid selection, duplicate tests, referral restriction or incompatible resource"
+          },
+          "401": {
+            "description": "Invalid session"
+          },
+          "404": {
+            "description": "Cart not found in this clinic"
+          },
+          "409": {
+            "description": "Test prices, duration or resource changed; review cart again"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8917,57 +9142,181 @@
       "ChatRequest": {
         "type": "object",
         "properties": {
-          "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
-          "language": { "type": "string", "enum": ["en", "kn", "hi"] }
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "kn",
+              "hi"
+            ]
+          }
         },
-        "required": ["message", "language"],
+        "required": [
+          "message",
+          "language"
+        ],
         "additionalProperties": false
       },
       "ChatResponse": {
         "type": "object",
         "properties": {
-          "message": { "type": "string" },
-          "language": { "type": "string", "enum": ["en", "kn", "hi"] },
-          "actions": { "type": "array", "items": { "$ref": "#/components/schemas/ChatAction" } }
+          "message": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "kn",
+              "hi"
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatAction"
+            }
+          }
         },
-        "required": ["message", "language", "actions"]
+        "required": [
+          "message",
+          "language",
+          "actions"
+        ]
       },
       "ChatAction": {
         "oneOf": [
           {
             "type": "object",
             "properties": {
-              "type": { "const": "SELECT_SLOT" },
-              "slots": { "type": "array", "items": { "$ref": "#/components/schemas/Slot" } }
+              "type": {
+                "const": "SELECT_SLOT"
+              },
+              "booking": {
+                "type": "object",
+                "required": [
+                  "doctorId",
+                  "serviceId",
+                  "date",
+                  "timezone"
+                ],
+                "properties": {
+                  "doctorId": {
+                    "type": "string"
+                  },
+                  "serviceId": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "slots": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Slot"
+                }
+              }
             },
-            "required": ["type", "slots"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": { "type": { "const": "VERIFY_OTP" }, "holdId": { "type": "string" } },
-            "required": ["type", "holdId"],
+            "required": [
+              "type",
+              "slots"
+            ],
             "additionalProperties": false
           },
           {
             "type": "object",
             "properties": {
-              "type": { "const": "PAY" }, "holdId": { "type": "string" }, "orderId": { "type": "string" },
-              "amount": { "type": "integer" }, "currency": { "const": "INR" }, "keyId": { "type": "string" }
+              "type": {
+                "const": "VERIFY_OTP"
+              },
+              "holdId": {
+                "type": "string"
+              }
             },
-            "required": ["type", "holdId", "orderId", "amount", "currency", "keyId"],
+            "required": [
+              "type",
+              "holdId"
+            ],
             "additionalProperties": false
           },
           {
             "type": "object",
-            "properties": { "type": { "const": "CONFIRMED" }, "bookingId": { "type": "string" }, "reference": { "type": "string" } },
-            "required": ["type", "bookingId", "reference"],
+            "properties": {
+              "type": {
+                "const": "PAY"
+              },
+              "holdId": {
+                "type": "string"
+              },
+              "orderId": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "integer"
+              },
+              "currency": {
+                "const": "INR"
+              },
+              "keyId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "holdId",
+              "orderId",
+              "amount",
+              "currency",
+              "keyId"
+            ],
             "additionalProperties": false
           },
           {
             "type": "object",
-            "properties": { "type": { "const": "HANDOFF" }, "contact": { "type": "string" } },
-            "required": ["type", "contact"],
+            "properties": {
+              "type": {
+                "const": "CONFIRMED"
+              },
+              "bookingId": {
+                "type": "string"
+              },
+              "reference": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "bookingId",
+              "reference"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "HANDOFF"
+              },
+              "contact": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "contact"
+            ],
             "additionalProperties": false
           }
         ]

@@ -1,3 +1,4 @@
+import { diagnosticRoutes } from './diagnostics.js';
 import express,{type Request,type Response,type NextFunction} from 'express';
 import { emailDestinationHash, notificationEmail } from './brevo-notifications.js';
 import { channels } from './notification-outbox.js';
@@ -128,6 +129,8 @@ export function createApp(db:DB,options:{mockBase?:string;mockKey:string;webhook
   next();
  });
 
+ app.use('/api/admin/diagnostics',diagnosticRoutes(db,true));
+
  // ── Admin logout ──────────────────────────────────────────────────────────
  app.delete('/api/admin/session',(req,res)=>{
   engine.run('DELETE FROM admin_sessions WHERE token_hash=?',res.locals.adminTokenHash);
@@ -150,7 +153,7 @@ export function createApp(db:DB,options:{mockBase?:string;mockKey:string;webhook
   const toMs=filter.to?clinicHour(filter.to,24,zone):null;
   requireThat(fromMs!==undefined&&toMs!==undefined,'INVALID_DATE_RANGE');
   ok(res,engine.all(
-   `SELECT id,reference,doctor_id,service_id,start,end,state FROM appointments
+   `SELECT id,reference,doctor_id,service_id,start,end,state,(SELECT name FROM booking_patient_names WHERE hold_id=appointments.hold_id) AS patientName FROM appointments
     WHERE clinic_id=?
     AND (? IS NULL OR state=?)
     AND (? IS NULL OR reference LIKE ?)
@@ -164,16 +167,17 @@ export function createApp(db:DB,options:{mockBase?:string;mockKey:string;webhook
    filter.doctorId??null,filter.doctorId??null,
    fromMs===null?null:fromMs,fromMs===null?null:new Date(fromMs).toISOString(),
    toMs===null?null:toMs,toMs===null?null:new Date(toMs).toISOString(),
-  ));
+  ).map(row=>({...row,patientName:row.patientName??undefined})));
  });
  app.get('/api/admin/appointments/:id',(req,res)=>{
-  const a=engine.one(`SELECT a.*,b.summary AS patientBriefing FROM appointments a
+  const a=engine.one(`SELECT a.*,b.summary AS patientBriefing,(SELECT name FROM booking_patient_names WHERE hold_id=a.hold_id) AS patientName FROM appointments a
    LEFT JOIN briefings b ON b.appointment_id=a.id AND b.clinic_id=a.clinic_id AND a.state='CONFIRMED' AND 1=(
     SELECT CASE WHEN c.booking=1 AND c.briefing=1 THEN 1 ELSE 0 END FROM consents c
     WHERE c.clinic_id=a.clinic_id AND c.session_id=a.session_id ORDER BY c.created_at DESC,c.rowid DESC LIMIT 1)
    WHERE a.id=? AND a.clinic_id=?`,String(req.params.id),res.locals.clinic);
   requireThat(a,'NOT_FOUND',undefined,404);
-  ok(res,contracts.adminAppointmentDetail.parse({...a,patientBriefing:a.patientBriefing??undefined}));
+  const clinicalAccess=engine.one('SELECT admin_id FROM clinical_briefing_access WHERE admin_id=? AND clinic_id=?',res.locals.adminId,res.locals.clinic);
+  ok(res,contracts.adminAppointmentDetail.parse({...a,patientName:a.patientName??undefined,patientBriefing:clinicalAccess?(a.patientBriefing??undefined):undefined}));
  });
 
  // ── Admin overview / summary ──────────────────────────────────────────────
@@ -353,6 +357,7 @@ export function createApp(db:DB,options:{mockBase?:string;mockKey:string;webhook
 
  // ── Patient session middleware ─────────────────────────────────────────────
  app.use('/api',(req,res,next)=>{const clinic=String(req.headers['x-clinic-id']??''),session=String(req.headers['x-session-id']??'');const s=engine.one('SELECT * FROM sessions WHERE id=? AND clinic_id=? AND expires_at>?',session,clinic,engine.now());if(!s)return next(new Fault('SESSION_REQUIRED','Valid clinic session headers required',401));res.locals.clinic=clinic;res.locals.session=session;next();});
+ app.use('/api/diagnostics',diagnosticRoutes(db,false));
  app.post('/api/consent',(req,res)=>{const p=contracts.consentRequest.parse(req.body);engine.run('INSERT INTO consents VALUES(?,?,?,?,?,?)',randomUUID(),res.locals.session,res.locals.clinic,1,Number(p.briefing),engine.now());ok(res,{recorded:true});});
  app.post('/api/notification-preferences',(req,res)=>{
   const {email,...p}=z.object({enabled:z.boolean(),channel:z.enum(channels).default('CONSOLE'),
@@ -367,7 +372,7 @@ export function createApp(db:DB,options:{mockBase?:string;mockKey:string;webhook
  app.post('/api/holds',async(req,res)=>ok(res,await engine.reserve(res.locals.clinic,res.locals.session,contracts.holdRequest.parse(req.body)),201));
  app.delete('/api/holds/:id',(req,res)=>{transaction(db,()=>{const h=engine.hold(res.locals.clinic,res.locals.session,String(req.params.id),false);requireThat(['HELD','OTP_VERIFIED','EXPIRED','CANCELLED'].includes(h.state),'INVALID_STATE');engine.run("UPDATE holds SET state='CANCELLED' WHERE id=?",h.id);});ok(res,{state:'CANCELLED'});});
  app.post('/api/otp/send',(req,res)=>{requireThat(options.otpSink&&process.env.NODE_ENV!=='production','SMS_PROVIDER_NOT_CONFIGURED',undefined,503);const p=contracts.phoneRequest.parse(req.body);ok(res,engine.sendOtp(res.locals.clinic,res.locals.session,p.holdId,p.phone));});
- app.post('/api/otp/verify',(req,res)=>{const p=contracts.otpRequest.parse(req.body);ok(res,engine.verifyOtp(res.locals.clinic,res.locals.session,p.holdId,p.phone,p.code));});
+ app.post('/api/otp/verify',(req,res)=>{const p=contracts.otpRequest.parse(req.body);ok(res,engine.verifyOtp(res.locals.clinic,res.locals.session,p.holdId,p.phone,p.code,p.patientName));});
  app.post('/api/payments/order',async(req,res)=>ok(res,await payments.order(res.locals.clinic,res.locals.session,contracts.holdIdRequest.parse(req.body).holdId)));
  app.post('/api/payments/verify',async(req,res)=>ok(res,await payments.verify(res.locals.clinic,res.locals.session,contracts.paymentVerifyRequest.parse(req.body))));
  app.post('/api/bookings/confirm',async(req,res)=>{
@@ -389,9 +394,16 @@ export function createApp(db:DB,options:{mockBase?:string;mockKey:string;webhook
  app.get('/api/bookings/:id',(req,res)=>ok(res,engine.booking(res.locals.clinic,res.locals.session,String(req.params.id))));
  app.post('/api/bookings/:id/cancel',async(req,res)=>ok(res,await engine.cancel(res.locals.clinic,res.locals.session,String(req.params.id))));
  app.post('/api/bookings/:id/reschedule',async(req,res)=>ok(res,await engine.reschedule(res.locals.clinic,res.locals.session,String(req.params.id),contracts.holdIdRequest.parse(req.body).holdId)));
- app.post('/api/bookings/:id/briefing',(req,res)=>ok(res,engine.briefing(res.locals.clinic,res.locals.session,String(req.params.id),contracts.briefingRequest.parse(req.body).patientReportedSummary,process.env.BRIEFING_TEST_EMAIL)));
+ app.post('/api/bookings/:id/briefing',(req,res)=>{
+  const input=contracts.briefingRequest.parse(req.body),id=String(req.params.id);
+  if('patientReportedSummary' in input){
+   return ok(res,engine.briefing(res.locals.clinic,res.locals.session,id,input.patientReportedSummary,process.env.BRIEFING_TEST_EMAIL));
+  }
+  const summary=[`Patient-reported concern: ${input.concern}`,`When it started: ${input.onset}`,`Impact or changes: ${input.impact}`,'Patient-reported information only. No diagnosis has been made.'].join("\n");
+  return ok(res,engine.briefing(res.locals.clinic,res.locals.session,id,summary,undefined,true));
+ });
  app.get('/api/bookings/:id/calendar.ics',(req,res)=>{const a=engine.booking(res.locals.clinic,res.locals.session,String(req.params.id));requireThat(a.state==='CONFIRMED','BOOKING_NOT_CONFIRMED');const dt=(v:string)=>v.replace(/[-:]/g,'').replace(/\.\d{3}/,'');res.type('text/calendar').setHeader('Content-Disposition','attachment; filename="appointment.ics"');res.send(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Almost Humans//Booking//EN','BEGIN:VEVENT',`UID:${a.id}@almost-humans.invalid`,`DTSTAMP:${dt(new Date(engine.now()).toISOString())}`,`DTSTART:${dt(a.start)}`,`DTEND:${dt(a.end)}`,'SUMMARY:Clinic appointment','END:VEVENT','END:VCALENDAR',''].join('\r\n'));});
- app.post('/api/chat',async(req,res,next)=>{try{requireThat(chatAgent,'AI_MODULE_NOT_CONNECTED','Conversational agent provider is not configured',501);const input=z.object({message:z.string().trim().min(1).max(4000),language:contracts.language}).strict().parse(req.body);const now=engine.now();for(const [key,value] of chatStates)if(value.expiresAt<=now)chatStates.delete(key);const key=`${res.locals.clinic}:${res.locals.session}`;const prior=chatStates.get(key)?.state;const result=await chatAgent.handle(input,{clinicId:res.locals.clinic,sessionId:res.locals.session},prior);if(result.briefingCandidate){try{engine.consent(res.locals.clinic,res.locals.session,true);const bookings=engine.all("SELECT id FROM appointments WHERE clinic_id=? AND session_id=? AND state='CONFIRMED' LIMIT 2",res.locals.clinic,res.locals.session);if(bookings.length===1){const [booking]=bookings;const briefing=buildPatientBriefing({patientReportedConcern:result.briefingCandidate,bookingConfirmed:true,consentRecorded:true});if(briefing)engine.briefing(res.locals.clinic,res.locals.session,booking.id,`${briefing.concern}\n\n${briefing.disclaimer}`,options.briefingDestination??process.env.BRIEFING_TEST_EMAIL);}}catch{/* Optional briefing is dropped unless both backend consent and a confirmed booking are present. */}}const actions=result.actions.map(action=>contracts.ChatAction.parse(action));if(chatStates.size>=10000&&!chatStates.has(key))chatStates.delete(chatStates.keys().next().value!);chatStates.set(key,{state:result.state,expiresAt:now+86400000});ok(res,{message:result.message,language:result.language,actions});}catch(error){next(error);}});
+ app.post('/api/chat',async(req,res,next)=>{try{requireThat(chatAgent,'AI_MODULE_NOT_CONNECTED','Conversational agent provider is not configured',501);const input=z.object({message:z.string().trim().min(1).max(4000),language:contracts.language,selectedDoctorId:z.string().min(1).max(128).optional()}).strict().parse(req.body);const now=engine.now();for(const [key,value] of chatStates)if(value.expiresAt<=now)chatStates.delete(key);const key=`${res.locals.clinic}:${res.locals.session}`;const prior=chatStates.get(key)?.state;const intakeConsent=engine.one('SELECT briefing FROM consents WHERE clinic_id=? AND session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',res.locals.clinic,res.locals.session);const result=await chatAgent.handle({...input,intakeConsented:intakeConsent?.briefing===1},{clinicId:res.locals.clinic,sessionId:res.locals.session},prior);if(result.briefingCandidate){try{engine.consent(res.locals.clinic,res.locals.session,true);const bookings=engine.all("SELECT id FROM appointments WHERE clinic_id=? AND session_id=? AND state='CONFIRMED' LIMIT 2",res.locals.clinic,res.locals.session);if(bookings.length===1){const [booking]=bookings;const briefing=buildPatientBriefing({patientReportedConcern:result.briefingCandidate,bookingConfirmed:true,consentRecorded:true});if(briefing)engine.briefing(res.locals.clinic,res.locals.session,booking.id,`${briefing.concern}\n\n${briefing.disclaimer}`,options.briefingDestination??process.env.BRIEFING_TEST_EMAIL);}}catch{/* Optional briefing is dropped unless both backend consent and a confirmed booking are present. */}}const actions=result.actions.map(action=>contracts.ChatAction.parse(action));if(chatStates.size>=10000&&!chatStates.has(key))chatStates.delete(chatStates.keys().next().value!);chatStates.set(key,{state:result.state,expiresAt:now+86400000});ok(res,{message:result.message,language:result.language,actions});}catch(error){next(error);}});
  // Mock clinic management system: real HTTP boundary, state in separate tables.
  app.use('/mock',(req,_res,next)=>{if(!equal(String(req.headers['x-mock-key']??''),options.mockKey))return next(new Fault('MOCK_AUTH_REQUIRED','Mock authentication required',401));next();});
  app.get('/mock/:clinic/bookings/:id',(req,res)=>{

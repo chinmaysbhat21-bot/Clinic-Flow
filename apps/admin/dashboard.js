@@ -46,6 +46,7 @@ function signOut(message) {
   services.clear();
   if ($('detail').open) $('detail').close();
   for (const id of ['metrics','appointments','operations','detail-content','doctor-list','doctor-services','service-list']) $(id).replaceChildren();
+  dashboardRows = []; briefingRows = []; $('patient-list').replaceChildren(); $('briefing-list').replaceChildren();
   for (const id of ['clinic','session-expiry','appointment-status','operations-status','doctor-status','doctor-edit-status','service-status','clinic-status']) $(id).textContent = '';
   $('filters').reset();
   $('add-doctor').reset();
@@ -84,7 +85,7 @@ async function loadAppointments(current) {
       detail.type = 'button';
       detail.className = 'link';
       detail.addEventListener('click', () => openAppointment(row.id, current));
-      addRow('appointments',[detail,dateTime(row.start),doctors.get(row.doctor_id) ?? row.doctor_id,services.get(row.service_id) ?? row.service_id,label(row.state)]);
+      addRow('appointments',[detail,row.patientName ?? '—',dateTime(row.start),doctors.get(row.doctor_id) ?? row.doctor_id,services.get(row.service_id) ?? row.service_id,label(row.state)]);
     }
     $('appointment-status').textContent = rows.length ? rows.length + ' appointment(s)' : 'No matching appointments.';
   } catch (error) {
@@ -126,14 +127,19 @@ async function openAppointment(id,current) {
     if (!active()) return;
     const details = element('dl');
     for (const [name,value] of [
-      ['Reference',row.reference],['Status',label(row.state)],['Starts',dateTime(row.start)],['Ends',dateTime(row.end)],
+      ['Reference',row.reference],['Patient name',row.patientName ?? '—'],['Status',label(row.state)],['Starts',dateTime(row.start)],['Ends',dateTime(row.end)],
       ['Doctor',doctors.get(row.doctor_id) ?? row.doctor_id],['Service',services.get(row.service_id) ?? row.service_id],
       ['Booked fee',money(row.fee)],['Duration',row.duration == null ? '—' : row.duration + ' minutes'],
     ]) details.append(element('dt',name),element('dd',value ?? '—'));
     const heading = element('h3','Patient-reported visit summary');
     const briefing = element('p',row.patientBriefing ?? 'No consented visit summary is available for this appointment.');
     briefing.className = 'visit-summary';
-    $('detail-content').replaceChildren(details,heading,briefing);
+    const disclaimer = element('p','This summary contains patient-reported information and is not a medical diagnosis.'); disclaimer.className='disclaimer';
+    const print = element('button','Print briefing'); print.type='button'; print.className='secondary'; print.addEventListener('click',()=>window.print());
+    const download=element('button','Download briefing'); download.type='button'; download.className='secondary';
+    download.addEventListener('click',()=>{ const blob=new Blob([row.reference+'\n'+(row.patientName??'')+'\n'+dateTime(row.start)+'\n'+(row.patientBriefing??'')+'\n'+disclaimer.textContent],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob); const a=element('a');a.href=url;a.download='patient-briefing.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000); });
+    $('detail-content').replaceChildren(details,heading,briefing,disclaimer);
+    if(row.patientBriefing) $('detail-content').append(print,download);
   } catch (error) {
     if (active()) $('detail-content').textContent = error.message;
   }
@@ -194,14 +200,15 @@ async function refresh(current) {
     fields.handoff.value = config.config.handoff ?? '';
     $('metrics').replaceChildren();
     for (const [name,value] of [
-      ["Today's appointments",summary.today.total],['Upcoming confirmed',summary.upcoming.confirmed],
-      ['Verified payments',money(summary.finance.verifiedPayments.amount)],['Pending refunds',money(summary.finance.pendingRefunds.amount)],
-      ['Reconciliation review',summary.reconciliation.manual],
+      ["Today's appointments",summary.today.total],['Upcoming appointments',summary.upcoming.confirmed],['Confirmed bookings',summary.totals.confirmed],
+      ['Verified payments · Test Mode',summary.finance.verifiedPayments.count],
+
     ]) {
       const metric = element('div');
       metric.append(element('dt',name),element('dd',value));
-      $('metrics').append(metric);
+      const link = element('a','View details →'); link.href = name.startsWith('Verified payments') ? '#/payments' : '#/appointments'; metric.append(link); $('metrics').append(metric);
     }
+    await refreshWorkspace(current,config,summary,doctorRows);
     $('status').textContent = '';
   } catch (error) {
     if (current === session) $('status').textContent = error.message;
@@ -371,3 +378,136 @@ $('edit-doctor').addEventListener('submit',async event => {
     name, specialization, active:data.has('active'),
   },'Doctor saved.');
 });
+
+const pages = [
+ ['Workspace',[['overview','Overview'],['appointments','Appointments'],['patients','Patients'],['briefings','Patient Briefings']]],
+ ['Clinic management',[['doctors','Doctors'],['services','Services'],['availability','Availability']]],
+ ['AI and operations',[['ai','AI Settings'],['payments','Payments & Operations'],['integrations','Integrations']]],
+ ['System',[['settings','Settings']]],
+];
+let dashboardRows = [];
+let briefingRows = [];
+const pageNames = new Map(pages.flatMap(([,items]) => items));
+for (const [group,items] of pages) {
+ $('navigation').append(element('small',group));
+ for (const [route,name] of items) {
+  const link = element('a');
+  link.href = '#/' + route;
+  link.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 9h8M8 13h8M8 17h4"/></svg>';
+  link.append(element('span',name));
+  link.lastChild.className = 'nav-copy';
+  link.title = name;
+  $('navigation').append(link);
+ }
+}
+function routePage() {
+ const route = location.hash.replace('#/','') || 'overview';
+ const selected = pageNames.has(route) ? route : 'overview';
+ document.querySelectorAll('[data-page]').forEach(panel => { panel.hidden = panel.dataset.page !== selected; });
+ document.querySelectorAll('#navigation a').forEach(link => {
+  if (link.hash === '#/' + selected) link.setAttribute('aria-current','page');
+  else link.removeAttribute('aria-current');
+ });
+ $('title').textContent = pageNames.get(selected);
+ $('page-heading').textContent = pageNames.get(selected);
+ document.body.classList.remove('mobile-nav');
+}
+addEventListener('hashchange',routePage);
+$('collapse-nav').addEventListener('click',() => {
+ const mobile = innerWidth < 760;
+ document.body.classList.toggle(mobile ? 'mobile-nav' : 'nav-collapsed');
+ $('collapse-nav').setAttribute('aria-expanded', String(mobile ? document.body.classList.contains('mobile-nav') : !document.body.classList.contains('nav-collapsed')));
+});
+routePage();
+
+function appointmentRecords(target,rows) {
+ const container = $(target);
+ container.replaceChildren();
+ if (!rows.length) { container.append(element('p','No matching appointments.')); return; }
+ for (const row of rows) {
+  const record = element('div');
+  record.className = 'record';
+  const button = element('button',row.patientName || row.reference);
+  button.className = 'link';
+  button.addEventListener('click',()=>openAppointment(row.id,session));
+  record.append(button,element('p',dateTime(row.start)),element('p',(doctors.get(row.doctor_id) || row.doctor_id) + ' · ' + label(row.state)));
+  container.append(record);
+ }
+}
+function renderPatientHistory() {
+ const query = $('patient-search').value.toLowerCase();
+ appointmentRecords('patient-list',dashboardRows.filter(row => (row.patientName + ' ' + row.reference).toLowerCase().includes(query)));
+}
+$('patient-search').addEventListener('input',renderPatientHistory);
+function renderBriefings() {
+ const query = $('briefing-search').value.toLowerCase();
+ appointmentRecords('briefing-list',briefingRows.filter(row => (row.patientName + ' ' + row.reference).toLowerCase().includes(query)));
+}
+$('briefing-search').addEventListener('input',renderBriefings);
+$('load-briefings').addEventListener('click',async()=>{
+ const current = session;
+ $('load-briefings').disabled = true;
+ $('briefing-status').textContent = 'Checking consented briefing availability…';
+ try {
+  const results = [];
+  for (const row of dashboardRows.filter(row=>row.state==='CONFIRMED')) {
+   const detail = await request('appointments/'+encodeURIComponent(row.id),{current});
+   if (current !== session) return;
+   if (detail.patientBriefing) results.push(row);
+  }
+  briefingRows = results;
+  renderBriefings();
+  $('briefing-status').textContent = results.length + ' consented briefing(s). Select an appointment to review.';
+ } catch(error) { if(current === session) $('briefing-status').textContent = error.message; }
+ finally { $('load-briefings').disabled = false; }
+});
+function renderActivity() {
+ const groups = new Map();
+ for (const row of dashboardRows) {
+  const day = new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(row.start));
+  if (($('chart-from').value && day < $('chart-from').value) || ($('chart-to').value && day > $('chart-to').value)) continue;
+  let key = day;
+  if ($('chart-group').value === 'weekly') {
+   const date = new Date(day+'T12:00:00Z');
+   date.setUTCDate(date.getUTCDate() - (date.getUTCDay()+6)%7);
+   key = date.toISOString().slice(0,10);
+  }
+  if (!groups.has(key)) groups.set(key,{confirmed:0,cancelled:0});
+  if (row.state === 'CONFIRMED') groups.get(key).confirmed++;
+  if (row.state === 'CANCELLED') groups.get(key).cancelled++;
+ }
+ const chart = $('activity-chart');
+ chart.replaceChildren();
+ if (!groups.size) { chart.append(element('p','No appointment activity in this range.')); return; }
+ const max = Math.max(1,...[...groups.values()].flatMap(value=>[value.confirmed,value.cancelled]));
+ for (const [date,counts] of [...groups].sort(([a],[b])=>a.localeCompare(b))) {
+  const group=element('div'); group.className='chart-group';
+  const bars=element('div'); bars.className='chart-bars';
+  for (const state of ['confirmed','cancelled']) {
+   const bar=element('div'); bar.className='chart-bar '+state;
+   bar.style.height=(counts[state]/max*150)+'px';
+   bar.title=date+' · '+state+': '+counts[state];
+   bar.setAttribute('role','img'); bar.setAttribute('aria-label',bar.title); bar.tabIndex=0;
+   bars.append(bar);
+  }
+  group.append(bars,element('small',date.slice(5)));chart.append(group);
+ }
+}
+$('chart-filter').addEventListener('submit',event=>{event.preventDefault();renderActivity();});
+$('chart-group').addEventListener('change',renderActivity);
+async function refreshWorkspace(current,config,summary,doctorRows) {
+ const rows=await request('appointments',{current});
+ if(current!==session)return;
+ dashboardRows=rows;
+ briefingRows=[];
+ $('briefing-list').replaceChildren();
+ $('briefing-status').textContent='Load to check briefing availability.';
+ renderPatientHistory();
+ renderActivity();
+ const today=summary.today.date;
+ appointmentRecords('today-appointments',rows.filter(row=>new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(row.start))===today));
+ appointmentRecords('upcoming-list',rows.filter(row=>row.state==='CONFIRMED' && Date.parse(row.start)>=Date.now()).sort((a,b)=>a.start.localeCompare(b.start)).slice(0,3));
+ $('clinic-overview').replaceChildren(element('strong',config.name),element('p',doctorRows.filter(row=>row.active).length+' active doctors'),element('p',timezone));
+ $('availability-list').replaceChildren(...doctorRows.map(row=>element('p',row.name+' · '+row.schedule.days.join(', ')+' · '+row.schedule.start+':00–'+row.schedule.end+':00')));
+ $('alerts').replaceChildren(element('p',summary.reconciliation.manual+' reconciliation reviews'),element('p',summary.upcoming.pending+' pending confirmations'));
+}

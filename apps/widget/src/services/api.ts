@@ -16,12 +16,14 @@ export type ClinicConfig = {
 }
 export type Doctor = { id: string; name: string; specialization?: string; schedule: { days: number[]; start: number; end: number } }
 export type Service = { id: string; clinic_id: string; name: string; duration: number; fee: number; active: number }
+export type DiagnosticTest = {id:string;name:string;abbreviation:string;category:string;description:string;fee:number;duration:number;preparation:string;referralRequired:boolean;bookable:boolean;resourceId:string}
 export type ApiSlot = { start: string; end: string }
 export type SlotHold = { id: string; start: string; end: string; fee: number; expires_at: number; state: string }
 export type PatientContext = { clinicId: string; sessionId: string }
 export type ChatLanguage = 'en' | 'kn' | 'hi'
 export type ChatAction =
-  | { type: 'SELECT_SLOT'; slots: Array<{ start: string; end: string }> }
+  | { type: 'SHOW_DOCTORS'; doctors: Array<{id: string; name: string; specialization?: string}> }
+  | { type: 'SELECT_SLOT'; booking?: { doctorId: string; serviceId: string; date: string; timezone: string }; slots: Array<{ start: string; end: string }> }
   | { type: 'VERIFY_OTP'; holdId: string }
   | { type: 'PAY'; holdId: string; orderId: string; amount: number; currency: 'INR'; keyId: string }
   | { type: 'CONFIRMED'; bookingId: string; reference: string }
@@ -97,8 +99,8 @@ export const clinicApi = {
   createSession(clinicId: string, signal?: AbortSignal) {
     return request<PatientSession>('/api/sessions', { method: 'POST', body: { clinicId }, signal })
   },
-  sendChatMessage(context: PatientContext, message: string, language: ChatLanguage, signal?: AbortSignal) {
-    return request<ChatReply>('/api/chat', { method: 'POST', context, body: { message, language }, signal })
+  sendChatMessage(context: PatientContext, message: string, language: ChatLanguage, signal?: AbortSignal, selectedDoctorId?: string) {
+    return request<ChatReply>('/api/chat', { method: 'POST', context, body: { message, language, selectedDoctorId }, signal })
   },
   getClinic(id: string, context: PatientContext, signal?: AbortSignal) {
     return request<ClinicConfig>(`/api/clinics/${encodeURIComponent(id)}/config`, { context, signal })
@@ -106,12 +108,22 @@ export const clinicApi = {
   getDoctors(id: string, context: PatientContext, signal?: AbortSignal) {
     return request<Doctor[]>(`/api/clinics/${encodeURIComponent(id)}/doctors`, { context, signal })
   },
+  getDiagnosticResources(context: PatientContext, signal?: AbortSignal) { return request<Array<{id:string;name:string;schedule:{days:number[];start:number;end:number}}>>('/api/diagnostics/resources', {context,signal}) },
+  createDiagnosticCart(context: PatientContext, testIds: string[]) { return request<DiagnosticTest>('/api/diagnostics/carts', {method:'POST',context,body:{testIds}}) },
+  getDiagnosticCart(context: PatientContext, id: string, signal?: AbortSignal) { return request<DiagnosticTest>('/api/diagnostics/carts/'+encodeURIComponent(id), {context,signal}) },
+  getDiagnostics(context: PatientContext, signal?: AbortSignal) { return request<DiagnosticTest[]>('/api/diagnostics/tests', {context,signal}) },
   getServices(id: string, context: PatientContext, signal?: AbortSignal) {
     return request<Service[]>(`/api/clinics/${encodeURIComponent(id)}/services`, { context, signal })
+  },
+  setEmailPreference(context: PatientContext, email: string, language: ChatLanguage = 'en') {
+    return request('/api/notification-preferences', { method: 'POST', context, body: email ? { enabled: true, channel: 'EMAIL', email, language } : { enabled: false, language } })
   },
   getSlots(context: PatientContext, doctorId: string, serviceId: string, date: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ doctorId, serviceId, date })
     return request<ApiSlot[]>(`/api/slots?${query}`, { context, signal })
+  },
+  saveVisitIntake(context: PatientContext, bookingId: string, answers: { concern: string; onset: string; impact: string }) {
+    return request<{ status: 'SAVED'; delivered: false }>(`/api/bookings/${encodeURIComponent(bookingId)}/briefing`, { method: 'POST', context, body: answers })
   },
   recordConsent(context: PatientContext, briefing: boolean) {
     return request<{ recorded: boolean }>('/api/consent', { method: 'POST', context, body: { booking: true, briefing } })
@@ -125,8 +137,8 @@ export const clinicApi = {
   sendOtp(context: PatientContext, holdId: string, phone: string) {
     return request<{ delivery: string; expiresIn: number }>('/api/otp/send', { method: 'POST', context, body: { holdId, phone } })
   },
-  verifyOtp(context: PatientContext, holdId: string, phone: string, code: string) {
-    return request<{ state: 'OTP_VERIFIED' }>('/api/otp/verify', { method: 'POST', context, body: { holdId, phone, code } })
+  verifyOtp(context: PatientContext, holdId: string, phone: string, code: string, patientName: string) {
+    return request<{ state: 'OTP_VERIFIED' }>('/api/otp/verify', { method: 'POST', context, body: { holdId, phone, code, patientName } })
   },
   createPaymentOrder(context: PatientContext, holdId: string) {
     return request<PaymentOrder>('/api/payments/order', { method: 'POST', context, body: { holdId } })

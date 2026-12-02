@@ -90,3 +90,19 @@ No standalone readiness endpoint, session refresh/revoke, admin appointment deta
 ## Versioning
 
 Use 0.1.0 for this draft, without adding a URL prefix. Additive optional fields are normally compatible if consumers ignore unknown fields. A new enum value requires consumer review because exhaustive switches can fail. Field removals, required fields, renamed routes, changes to auth or units, and changed state meanings require an approved migration and version bump. Update shared schemas, OpenAPI, examples and tests together. Chinmay requests review from Jay and Nandan before breaking changes.
+
+The OTP verification request accepts an optional 'patientName' (1–100 characters after trimming). It is saved only after successful OTP verification. Authorized clinic staff see it in appointment lists and details. Older appointments may have no name.
+
+The briefing endpoint also accepts three patient-reported answers as concern, onset and impact (up to 450 characters each). This form requires a confirmed booking and recorded briefing consent, saves to the clinic dashboard, and queues no email.
+
+
+### Diagnostic booking compatibility
+Patient-authenticated GET /api/diagnostics/resources returns active single-capacity resource IDs, names and schedules in the standard envelope. Use a selected test resource ID as doctorId and its test ID as serviceId in existing availability and hold requests. OTP, payment and confirmation contracts are unchanged. This currently supports mock scheduling and capacity one only. Referral-required tests remain blocked. See DIAGNOSTICS.md for limitations.
+
+Diagnostic carts: POST /api/diagnostics/carts with {testIds:[id,...]} and patient headers returns an immutable combined selection (id, name, fee, duration, resourceId, items). GET /api/diagnostics/carts/:id revalidates it. Use cart.id as serviceId and cart.resourceId as doctorId. Maximum 10 distinct eligible tests, same resource, summed duration at most 240 minutes. Server computes the payable total and rejects changed quotes with DIAGNOSTIC_CART_CHANGED. No consultation API changes. See DIAGNOSTICS.md for complete scope.
+
+### Assistant grounding and clinical summary access (2 December 2026)
+
+Chat request/response shapes are unchanged. Gemini now receives bounded recent context and fresh clinic-scoped doctors, services and approved FAQ/diagnostic facts. Backend actions remain authoritative. Conversational intake requires server-recorded briefing consent; the client cannot supply the internal consent flag.
+
+`patientBriefing` on authenticated appointment details remains optional and now additionally requires an explicit `clinical_briefing_access` grant for that admin and clinic. No administrator role receives an automatic grant. Existing records are preserved. Frontends must handle omitted summaries without treating them as proof that no summary exists. See `ASSISTANT_REVIEW.md` for migration, privacy, verification and deployment limitations.

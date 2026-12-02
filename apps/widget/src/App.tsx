@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowRight, Clock3, HeartPulse, ShieldCheck, Stethoscope } from 'lucide-react'
 import ClinicChat from './components/ClinicChat'
 import './App.css'
+import './widget-theme.css'
 
 const bookingUrl = '/embed.html?clinicId=lotus&mode=page'
 
@@ -56,12 +57,12 @@ export default function App() {
       <section className="chat-card booking-connect" aria-label="Live appointment booking">
         <div className="chat-header">
           <div className="assistant-avatar"><HeartPulse size={23}/></div>
-          <div className="assistant-heading"><strong>Clinic booking assistant</strong><span><b/> Test clinic · Lotus Dental Demo</span></div>
+          <div className="assistant-heading"><strong>Clinic booking assistant</strong><span><b/> Test clinic · Lotus Clinic</span></div>
         </div>
         <div className="booking-connect-body">
           <p>Open the live booking flow to load clinic services, available times, OTP verification, and Razorpay Test Mode checkout.</p>
           <a className="primary-button form-submit" href={bookingUrl}>Open booking flow <ArrowRight size={19}/></a>
-          <small>Test clinic: Lotus Dental Demo. No real payment will be taken.</small>
+          <small>Test clinic: Lotus Clinic. No real payment will be taken.</small>
         </div>
       </section>
     </section>

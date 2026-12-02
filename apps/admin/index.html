@@ -7,9 +7,9 @@
 <link rel="stylesheet" href="./styles.css">
 <script type="module" src="./dashboard.js"></script>
 </head>
-<body>
+<body><aside id="sidebar"><a class="side-brand" href="#/overview"><b>+</b><span class="nav-copy">Clinic Flow<small>Clinic workspace</small></span></a><button id="collapse-nav" class="secondary" aria-label="Toggle navigation" aria-expanded="true">☰</button><nav id="navigation" aria-label="Clinic navigation"></nav><p class="sidebar-foot">Secure clinic workspace</p></aside>
 <header class="header">
-  <a class="brand" href="./">ClinicFlow <span>Admin</span></a>
+  <div><small>WORKSPACE</small><strong id="page-heading">Overview</strong></div>
   <div id="account" hidden><span id="clinic"></span><span id="session-expiry"></span><button type="button" id="logout" class="secondary">Sign out</button></div>
 </header>
 <main>
@@ -24,9 +24,8 @@
   </section>
   <section id="dashboard" hidden>
     <div class="section-head"><h1 tabindex="-1" id="title">Clinic overview</h1><button id="refresh" type="button" class="secondary">Refresh</button></div>
-    <dl id="metrics" class="metrics"></dl>
-    <section class="card">
-      <h2>Appointments</h2>
+    <div data-page="overview"><dl id="metrics" class="metrics"></dl><div class="overview-grid"><div><section class="card"><div class="section-head"><h2>Appointment activity</h2><select id="chart-group" aria-label="Grouping"><option value="daily">Daily</option><option value="weekly">Weekly</option></select></div><form id="chart-filter" class="filters"><label>From<input id="chart-from" type="date"></label><label>To<input id="chart-to" type="date"></label><button>Update</button></form><p class="muted">Blue · Confirmed &nbsp; Orange · Cancelled</p><div id="activity-chart" class="activity-chart"></div><p class="muted">Based on up to 200 appointments returned by the clinic API.</p></section><section class="card"><div class="section-head"><h2>Today's appointments</h2><a href="#/appointments">View all</a></div><div id="today-appointments"></div></section></div><aside><section class="card"><h2>Clinic overview</h2><div id="clinic-overview"></div></section><section class="card"><h2>Upcoming appointments</h2><div id="upcoming-list"></div></section><section class="card"><h2>Patient briefings</h2><p>Review consented patient information in the briefing workspace.</p><a href="#/briefings">View briefings</a></section><section class="card"><h2>Operational attention</h2><div id="alerts"></div></section></aside></div></div>
+    <section class="card" data-page="appointments"><h2>Appointments</h2>
       <form id="filters" class="filters">
         <label>Booking reference <input name="search" maxlength="100" placeholder="Search by reference"></label>
         <label>Status <select name="state"><option value="">All statuses</option><option value="CONFIRMED">Confirmed</option><option value="CONFIRMATION_PENDING">Confirmation pending</option><option value="CANCELLED">Cancelled</option><option value="REFUND_PENDING">Refund pending</option><option value="REFUNDED">Refunded</option></select></label>
@@ -35,10 +34,9 @@
         <button type="submit">Apply filters</button>
       </form>
       <p id="appointment-status" role="status"></p>
-      <div class="table-scroll"><table aria-label="Appointments"><thead><tr><th scope="col">Reference</th><th scope="col">Clinic time</th><th scope="col">Doctor</th><th scope="col">Service</th><th scope="col">Status</th></tr></thead><tbody id="appointments"></tbody></table></div>
+      <div class="table-scroll"><table aria-label="Appointments"><thead><tr><th scope="col">Reference</th><th scope="col">Patient name</th><th scope="col">Clinic time</th><th scope="col">Doctor</th><th scope="col">Service</th><th scope="col">Status</th></tr></thead><tbody id="appointments"></tbody></table></div>
     </section>
-    <section class="card">
-      <h2>Doctors</h2>
+    <section class="card" data-page="doctors"><h2>Doctors</h2>
       <ul id="doctor-list" class="doctor-list"></ul>
       <form id="edit-doctor" class="doctor-form" hidden>
         <h3>Edit doctor profile</h3>
@@ -75,8 +73,7 @@
         </form>
       </details>
     </section>
-    <section class="card">
-      <h2>Services</h2>
+    <section class="card" data-page="services"><h2>Services</h2>
       <ul id="service-list" class="doctor-list"></ul>
       <details id="service-editor">
         <summary>Add or edit a service</summary>
@@ -93,8 +90,7 @@
         </form>
       </details>
     </section>
-    <section class="card">
-      <h2>Clinic settings</h2>
+    <section class="card" data-page="settings"><h2>Clinic settings</h2>
       <details>
         <summary>Edit clinic hours and contact</summary>
         <form id="clinic-form" class="doctor-form">
@@ -109,8 +105,11 @@
         </form>
       </details>
     </section>
-    <section class="card">
-      <h2>Operations</h2>
+<section class="card" data-page="briefings"><div class="section-head"><h2>Patient briefings</h2><button id="load-briefings">Load consented briefings</button></div><p>This summary contains patient-reported information and is not a medical diagnosis.</p><label>Search patient or reference<input id="briefing-search" type="search"></label><p id="briefing-status" role="status"></p><div id="briefing-list"></div></section>
+<section class="card" data-page="patients"><h2>Patient booking history</h2><label>Search patient or reference<input id="patient-search" type="search"></label><div id="patient-list"></div></section>
+<section class="card" data-page="availability"><h2>Availability</h2><div id="availability-list"></div><a href="#/settings">Manage clinic hours</a><p>Advanced doctor schedule changes use the existing administrator API.</p></section>
+<section class="card" data-page="ai"><h2>AI assistant</h2><p>The assistant uses clinic services, doctors, availability and FAQs. Intake contains patient-reported information for review.</p><a href="#/briefings">Review patient briefings</a><p>AI provider configuration is managed on the backend.</p></section>
+<section class="card" data-page="integrations"><h2>Integrations</h2><p>Local Razorpay transactions use Test Mode. Calendar, email and AI provider credentials are managed on the server.</p><a href="#/payments">Review reconciliation and notification queues</a></section><section class="card" data-page="payments"><h2>Operations</h2>
       <label>Queue <select id="queue"><option value="reconciliation">Reconciliation</option><option value="refunds">Refunds</option><option value="notifications">Notifications</option></select></label>
       <p id="operations-status" role="status"></p>
       <div class="table-scroll"><table aria-label="Operations"><thead><tr><th scope="col">Type</th><th scope="col">Booking reference</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody id="operations"></tbody></table></div>
